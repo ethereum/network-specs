@@ -112,8 +112,8 @@ further bounded by PoS finality.
 The accounts in the `snap` protocol are analogous to the Ethereum RLP consensus encoding
 (same fields, same order), but in a **slim** format:
 
-- The code hash is `empty list` instead of `Keccak256("")`
-- The root hash is `empty list` instead of `Hash(<empty trie>)`
+- The code hash is the empty string (`0x80`) instead of `Keccak256("")`
+- The root hash is the empty string (`0x80`) instead of `Hash(<empty trie>)`
 
 This is done to avoid having to transfer the same 32+32 bytes for all plain accounts over
 the network.
@@ -149,7 +149,7 @@ Notes:
 
 - Nodes **must** always respond to the query.
 - If the node does **not** have the state for the requested state root, it **must** return
-  an empty reply. It is the responsibility of the caller to query an state not older than
+  an empty reply. It is the responsibility of the caller to query a state not older than
   128 blocks.
 - The responding node is allowed to return **less** data than requested (own QoS limits),
   but the node **must** return at least one account. If no accounts exist between `startingHash` and `limitHash`, then
@@ -221,7 +221,7 @@ Notes:
 - Nodes **must** always respond to the query.
 - If the node does **not** have the state for the requested state root or for **any**
   requested account hash, it **must** return an empty reply. It is the responsibility of
-  the caller to query an state not older than 128 blocks; and the caller is expected to
+  the caller to query a state not older than 128 blocks; and the caller is expected to
   only ever query existing accounts.
 - The responding node is allowed to return **less** data than requested (serving QoS
   limits), but the node **must** return at least one slot, unless none exists.
@@ -231,7 +231,7 @@ Notes:
   proof **must** be attached to that and **only** that.
 - If a single account's storage is requested, serving nodes should only return slots
   starting with the requested starting hash, up to the last one or until the packet fills
-  up. It the entire storage range is not being returned, a Merkle proof **must** be
+  up. If the entire storage range is not being returned, a Merkle proof **must** be
   attached.
 - If a proof is attached, the responding node **must** Merkle prove the starting hash
   (even if it does not exist) and the last returned slot (if any exists after the starting
@@ -255,7 +255,7 @@ Caveats:
   valuable to slightly force the limit (consider it soft only) when adding the last
   contract to avoid having to split it and prove it.
 - No special signaling is needed if there are no more slots after the last returned one,
-  as the attached Merkle proof for the last account will have all trie nodes right of the
+  as the attached Merkle proof for the last slot will have all trie nodes right of the
   proven path zero.
 
 ### StorageRanges (0x03)
@@ -329,7 +329,7 @@ Caveats:
 `[reqID: P, codes: [code1: B, code2: B, ...]]`
 
 Returns a number of requested contract codes. The order is the same as in the request, but
-there might be gaps if not all codes are available or there might be fewer is QoS limits
+there might be gaps if not all codes are available or there might be fewer if QoS limits
 are reached.
 
 ### GetBlockAccessLists (0x08)

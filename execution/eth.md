@@ -471,9 +471,11 @@ have already been sent or received.
 `[request-id: P, [startblock: {P, B_32}, limit: P, skip: P, reverse: {0, 1}]]`
 
 Require peer to return a BlockHeaders message. The response must contain a number of block
-headers, of rising number when `reverse` is `0`, falling when `1`, `skip` blocks apart,
-beginning at block `startblock` (denoted by either number or hash) in the canonical chain,
-and with at most `limit` items.
+headers, of rising number when `reverse` is `0`, falling when `1`, with `skip` blocks
+left out between consecutive headers, beginning at block `startblock` (denoted by either
+number or hash) in the canonical chain, and with at most `limit` items. The numbers of
+consecutive headers thus differ by `skip + 1`: with `skip` set to `0`, the headers are
+adjacent blocks.
 
 ### BlockHeaders (0x04)
 
@@ -518,7 +520,7 @@ should be disconnected.
 `[txtypes: B, [txsize₁: P, txsize₂: P, ...], [txhash₁: B_32, txhash₂: B_32, ...], cells: B_16]`
 
 This message announces one or more transactions that have appeared in the network and
-which have not yet been included in a block. The message payload describes a list of of
+which have not yet been included in a block. The message payload describes a list of
 transactions, but note that it is encoded as four separate elements.
 
 The `txtypes` element is a byte array containing the announced [transaction types]. The
@@ -602,7 +604,7 @@ Each list of block receipts must be complete, with two exceptions:
 - When the request has a non-zero `firstBlockReceiptIndex`, the first block receipt list
   should start at that index and omit earlier items.
 - When the `lastBlockIncomplete` flag of the response is set to `1`, the server indicates
-  that the receipts of the last block in the response would overflow a message size of 10MB.
+  that the receipts of the last block in the response would overflow a message size of 10 MiB.
   The remaining items of the last list are missing in that case, and the client can fetch
   them using another `GetReceipts` request.
 
@@ -617,7 +619,7 @@ The recommended soft limit for Receipts responses is 2 MiB.
 
 This is a notification about a change in the available block range on a peer.
 
-With this message, the peer announces that all blocks `b` with `earliest >= b >= latest`
+With this message, the peer announces that all blocks `b` with `earliest <= b <= latest`
 are available via [GetBlockBodies], and also that receipts for these blocks are available
 via [GetReceipts]. Headers are always assumed to be available for the full range of blocks
 from genesis.
@@ -658,7 +660,7 @@ The recommended soft limit for BlockAccessLists responses is 2 MiB.
 
 ### GetCells (0x14)
 
-`[request-id: P, [txhash₁: B_32, txhash₂: B_32, ...], cells : B_16]`
+`[request-id: P, [txhash₁: B_32, txhash₂: B_32, ...], cells: B_16]`
 
 This message requests the peer to return cell data of the given transaction hashes.
 The `cells` element is a bitmap specifying which cell indices are requested. For each bit 

@@ -49,15 +49,16 @@ material for encryption and authentication as
 <code>k<sub>E</sub> || k<sub>M</sub> = KDF(S, 32)</code> as well as a random
 initialization vector `iv`. Alice sends the encrypted message `R || iv || c || d` where
 <code>c = AES(k<sub>E</sub>, iv , m)</code> and
-<code>d = MAC(sha256(k<sub>M</sub>), iv || c)</code> to Bob.
+<code>d = MAC(sha256(k<sub>M</sub>), iv || c || s)</code> to Bob.
+Here `s` is the `AUTHDATA` of `ecies.encrypt`.
 
 For Bob to decrypt the message `R || iv || c || d`, he derives the shared secret
 <code>S = P<sub>x</sub></code> where
 <code>(P<sub>x</sub>, P<sub>y</sub>) = k<sub>B</sub> * R</code> as well as the encryption and
 authentication keys <code>k<sub>E</sub> || k<sub>M</sub> = KDF(S, 32)</code>. Bob verifies
 the authenticity of the message by checking whether
-<code>d == MAC(sha256(k<sub>M</sub>), iv || c)</code> then obtains the plaintext as
-<code>m = AES(k<sub>E</sub>, iv || c)</code>.
+<code>d == MAC(sha256(k<sub>M</sub>), iv || c || s)</code> then obtains the plaintext as
+<code>m = AES(k<sub>E</sub>, iv, c)</code>.
 
 ## Node Identity
 
@@ -138,6 +139,9 @@ components are byte-aligned to block size of cipher.
     frame-ciphertext = aes(aes-secret, frame-data || frame-padding)
     frame-padding = zero-fill frame-data to 16-byte boundary
 
+Here `aes(aes-secret, ...)` is AES-256 in CTR mode with with the 32-byte `aes-secret` as
+the key and all-zero IV. Each side keeps the cipher state across frames.
+
 See the [Capability Messaging] section for definitions of `frame-data` and `frame-size.`
 
 ### MAC
@@ -161,7 +165,8 @@ When a frame is sent, the corresponding MAC values are computed by updating the
 `egress-mac` state with the data to be sent. The update is performed by XORing the header
 with the encrypted output of its corresponding MAC. This is done to ensure uniform
 operations are performed for both plaintext MAC and ciphertext. All MACs are sent
-cleartext.
+cleartext. In the formulas below, `aes(mac-secret, x)` is the AES-256 encryption of the
+single 16-byte block `x`.
 
     header-mac-seed = aes(mac-secret, keccak256.digest(egress-mac)[:16]) ^ header-ciphertext
     egress-mac = keccak256.update(egress-mac, header-mac-seed)
@@ -255,7 +260,9 @@ in Hello because they may be used by a future version.
 - `listenPort` (legacy) specifies the port that the client is listening on (on the
   interface that the present connection traverses). If 0 it indicates the client is
   not listening. This field should be ignored.
-- `nodeKey` is the secp256k1 public key corresponding to the node's private key.
+- `nodeKey` is the secp256k1 public key corresponding to the node's private key. It must
+  equal the static public key that the peer used in the RLPx handshake. If it does not,
+  the recipient disconnects with reason `0x09` (unexpected identity).
 
 ### Disconnect (0x01)
 

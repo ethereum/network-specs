@@ -12,6 +12,8 @@ Here we present the notation that is used throughout this document.
     is recursive encoding as an RLP list\
 `a || b`\
     means binary concatenation of `a` and `b`\
+`uintN`\
+    is an unsigned integer of N bits, encoded as N/8 bytes in big-endian order\
 `xor(a, b)`\
     means binary XOR of `a` and `b`\
 `sha256(x)`\
@@ -187,7 +189,7 @@ PONG is the reply to PING.
 
     message-data = [request-id, [distance₁, distance₂, ..., distanceₙ]]
     message-type = 0x03
-    distanceₙ    = requested log2 distance, a positive integer
+    distanceₙ    = requested log2 distance, a non-negative integer
 
 FINDNODE queries for nodes at the given logarithmic distances from the recipient's node
 ID. When distance `0` is requested, the result set should contain the recipient's current
