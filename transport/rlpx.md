@@ -139,6 +139,9 @@ components are byte-aligned to block size of cipher.
     frame-ciphertext = aes(aes-secret, frame-data || frame-padding)
     frame-padding = zero-fill frame-data to 16-byte boundary
 
+Here `aes(aes-secret, ...)` is AES-256 in CTR mode with with the 32-byte `aes-secret` as
+the key and all-zero IV. Each side keeps the cipher state across frames.
+
 See the [Capability Messaging] section for definitions of `frame-data` and `frame-size.`
 
 ### MAC
@@ -162,7 +165,8 @@ When a frame is sent, the corresponding MAC values are computed by updating the
 `egress-mac` state with the data to be sent. The update is performed by XORing the header
 with the encrypted output of its corresponding MAC. This is done to ensure uniform
 operations are performed for both plaintext MAC and ciphertext. All MACs are sent
-cleartext.
+cleartext. In the formulas below, `aes(mac-secret, x)` is the AES-256 encryption of the
+single 16-byte block `x`.
 
     header-mac-seed = aes(mac-secret, keccak256.digest(egress-mac)[:16]) ^ header-ciphertext
     egress-mac = keccak256.update(egress-mac, header-mac-seed)
