@@ -50,8 +50,7 @@ material for encryption and authentication as
 initialization vector `iv`. Alice sends the encrypted message `R || iv || c || d` where
 <code>c = AES(k<sub>E</sub>, iv , m)</code> and
 <code>d = MAC(sha256(k<sub>M</sub>), iv || c || s)</code> to Bob.
-Here `s` is the `AUTHDATA` of `ecies.encrypt`: the tag covers it, but the encrypted
-message does not carry it.
+Here `s` is the `AUTHDATA` of `ecies.encrypt`.
 
 For Bob to decrypt the message `R || iv || c || d`, he derives the shared secret
 <code>S = P<sub>x</sub></code> where
