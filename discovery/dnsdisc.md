@@ -22,11 +22,11 @@ key. The corresponding public key must be known to the client in order to verify
 To refer to a DNS node list, clients use a URL with 'enrtree' scheme. The URL contains the
 DNS name on which the list can be found as well as the public key that signed the list.
 The public key is contained in the username part of the URL and is the base32 encoding of
-the compressed 32-byte binary public key.
+the compressed 33-byte binary public key.
 
 Example:
 
-    enrtree://AM5FCQLWIZX2QFPNJAP7VUERCCRNGRHWZG3YYHIUV7BVDQ5FDPRT2@nodes.example.org
+    enrtree://AKPYQIUQIL7PSIACI32J7FGZW56E5FKHEFCCOFHILBIMW3M6LWXS2@nodes.example.org
 
 This URL refers to a node list at the DNS name 'nodes.example.org' and is signed by the
 public key
@@ -82,7 +82,7 @@ Example in zone file format:
 To find nodes at a given DNS name, say "mynodes.org":
 
 1. Resolve the TXT record of the name and check whether it contains a valid
-   "enrtree-root=v1" entry. Let's say the `enr-root` hash contained in the entry is
+   "enrtree-root:v1" entry. Let's say the `enr-root` hash contained in the entry is
    "CFZUWDU7JNQR4VTCZVOJZ5ROV4".
 2. Verify the signature on the root against the known public key and check whether the
    sequence number is larger than or equal to any previous number seen for that name.

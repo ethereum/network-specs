@@ -602,7 +602,7 @@ Each list of block receipts must be complete, with two exceptions:
 - When the request has a non-zero `firstBlockReceiptIndex`, the first block receipt list
   should start at that index and omit earlier items.
 - When the `lastBlockIncomplete` flag of the response is set to `1`, the server indicates
-  that the receipts of the last block in the response would overflow a message size of 10MB.
+  that the receipts of the last block in the response would overflow a message size of 10 MiB.
   The remaining items of the last list are missing in that case, and the client can fetch
   them using another `GetReceipts` request.
 
@@ -617,7 +617,7 @@ The recommended soft limit for Receipts responses is 2 MiB.
 
 This is a notification about a change in the available block range on a peer.
 
-With this message, the peer announces that all blocks `b` with `earliest >= b >= latest`
+With this message, the peer announces that all blocks `b` with `earliest <= b <= latest`
 are available via [GetBlockBodies], and also that receipts for these blocks are available
 via [GetReceipts]. Headers are always assumed to be available for the full range of blocks
 from genesis.

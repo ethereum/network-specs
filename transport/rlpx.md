@@ -58,7 +58,7 @@ For Bob to decrypt the message `R || iv || c || d`, he derives the shared 
 authentication keys <code>k<sub>E</sub> || k<sub>M</sub> = KDF(S, 32)</code>. Bob verifies
 the authenticity of the message by checking whether
 <code>d == MAC(sha256(k<sub>M</sub>), iv || c || s)</code> then obtains the plaintext as
-<code>m = AES(k<sub>E</sub>, iv || c)</code>.
+<code>m = AES(k<sub>E</sub>, iv, c)</code>.
 
 ## Node Identity
 
@@ -256,7 +256,9 @@ in Hello because they may be used by a future version.
 - `listenPort` (legacy) specifies the port that the client is listening on (on the
   interface that the present connection traverses). If 0 it indicates the client is
   not listening. This field should be ignored.
-- `nodeId` is the secp256k1 public key corresponding to the node's private key.
+- `nodeId` is the secp256k1 public key corresponding to the node's private key. It must
+  equal the static public key that the peer used in the RLPx handshake. If it does not,
+  the recipient disconnects with reason `0x09` (unexpected identity).
 
 ### Disconnect (0x01)
 
