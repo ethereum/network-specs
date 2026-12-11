@@ -25,6 +25,10 @@ the application-level protocols for consensus and execution.
 - [Discovery v4](./discovery/discv4/discv4.md) -- the legacy discovery protocol of the execution layer.
 - [DNS node lists](./discovery/dnsdisc.md)
 
+### Broadcast
+
+- [Waggle](./broadcast/waggle.md) -- messaging layer for building pubsub protocols.
+
 ### Execution Layer
 
 - [eth Protocol](./execution/eth.md)
