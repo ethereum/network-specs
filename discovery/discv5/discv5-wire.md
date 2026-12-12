@@ -212,6 +212,11 @@ allowed maximum for `total`. If exceeded, additional responses may be ignored.
 When handling NODES as a response to FINDNODE, the recipient should verify that the
 received nodes match the requested distances.
 
+Records in a NODES response should be validated individually. If an individual record
+fails validation or uses an unsupported identity scheme, implementations SHOULD skip that
+record and continue processing the remaining records in the message rather than discarding
+the entire response.
+
 When NODES appears as a response to REGTOPIC or TOPICQUERY, it carries auxiliary ENRs
 selected from the responder's view of the service table for the requested topic. These
 ENRs are routing information for the requester to populate or refresh its own service
