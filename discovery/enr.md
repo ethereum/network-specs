@@ -27,15 +27,17 @@ names in the table below have pre-defined meaning.
 |:------------------|:---------------------------------------------------|
 | `id`              | name of identity scheme, e.g. "v4"                 |
 | `secp256k1`       | compressed secp256k1 public key, 33 bytes          |
-| `ip`              | IPv4 address, 4 bytes                              |
-| `tcp`             | TCP port, big endian integer                       |
-| `udp`             | UDP port, big endian integer                       |
-| `ip6`             | IPv6 address, 16 bytes                             |
-| `tcp6`            | IPv6-specific TCP port, big endian integer         |
-| `udp6`            | IPv6-specific UDP port, big endian integer         |
+| `ip`              | IPv4 address, 4 bytes                                         |
+| `tcp`             | TCP port, 16-bit unsigned big-endian integer                  |
+| `udp`             | UDP port, 16-bit unsigned big-endian integer                  |
+| `ip6`             | IPv6 address, 16 bytes                                        |
+| `tcp6`            | IPv6-specific TCP port, 16-bit unsigned big-endian integer    |
+| `udp6`            | IPv6-specific UDP port, 16-bit unsigned big-endian integer    |
 
 All keys except `id` are optional, including IP addresses and ports. A record without
-endpoint information is still valid as long as its signature is valid. If no `tcp6` /
+endpoint information is still valid as long as its signature is valid. Port values (`tcp`,
+`udp`, `tcp6`, `udp6`) MUST fit in a 16-bit unsigned integer (`0`–`65535`); implementations
+SHOULD reject records containing port values outside this range. If no `tcp6` /
 `udp6` port is provided, the `tcp` / `udp` port applies to both IP addresses. Declaring
 the same port number in both `tcp`, `tcp6` or `udp`, `udp6` should be avoided but doesn't
 render the record invalid.
