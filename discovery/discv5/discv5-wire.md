@@ -256,6 +256,13 @@ REGTOPIC asks the recipient registrar to register the sender (identified by `ENR
 service `topic`. If the sender has a ticket from a previous registration attempt with this
 registrar, it must present the ticket; otherwise `ticket` is the empty byte array.
 
+Before issuing a ticket or admitting an advertisement to its ad cache, the registrar MUST
+verify that `ENR` is valid, that its node ID matches the sender of the authenticated
+session, and that the source IP address and UDP port of the `REGTOPIC` packet match the
+corresponding endpoint advertised in `ENR` (`ip` and `udp` for IPv4, or `ip6` and `udp6`
+for IPv6). If any of these checks fail, the registrar MUST reject the registration request
+without admitting the advertisement or issuing a ticket.
+
 The `topic-distance` list carries the sender's "send me ENRs at these distances" hint to
 the recipient: when returning auxiliary ENRs, the recipient should prefer ENRs whose log2
 distance to `topic` matches one of the listed values, so the response helps the sender
