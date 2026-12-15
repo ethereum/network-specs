@@ -94,6 +94,113 @@ Ping handshake message packet (flag 2, with ENR):
     4539717307a0208cd208d65093ccab5aa596a34d7511401987662d8cf62b1394
     71
 
+## TopDisc Message Encodings
+
+These vectors give the plaintext of each TopDisc message: the message type byte followed by
+the RLP encoding of `message-data`. They are carried in an ordinary message packet, encrypted
+as in the packet encodings above. The ticket shown is an arbitrary opaque value.
+
+The ENR used below is signed with `node-a-key`, has sequence number 1, `ip` 127.0.0.1, `udp` 30303
+and `ng` 1:
+
+    f888b84013c714ff5e0c1a966248f77dd04c447e1ea38889785327626e214dd5
+    23fe3a52778c58a4cd104802ac56ca7df3bdb5b9b3c428d5976beb119957c397
+    084a0b2e01826964827634826970847f000001826e670189736563703235366b
+    31a10313d14211e0287b2361a1615890a9b5212080546d0a257ae4cff96cf534
+    992cb98375647082765f
+
+The service identifier is:
+
+    topic = SHA-256("example-service")
+          = 0xacac0a3cfc659b9392c42a643065965e71cae5229afeade460788cca53315f89
+
+REGTOPIC, first request (no ticket):
+
+    # regtopic.req-id = 0x00000001
+    # regtopic.topic = SHA-256("example-service")
+    # regtopic.ticket = (empty)
+    # regtopic.ENR = the ENR above
+    # regtopic.topic-distances = [256, 255, 254]
+
+    07f8b98400000001a0acac0a3cfc659b9392c42a643065965e71cae5229afead
+    e460788cca53315f8980f888b84013c714ff5e0c1a966248f77dd04c447e1ea3
+    8889785327626e214dd523fe3a52778c58a4cd104802ac56ca7df3bdb5b9b3c4
+    28d5976beb119957c397084a0b2e01826964827634826970847f000001826e67
+    0189736563703235366b31a10313d14211e0287b2361a1615890a9b521208054
+    6d0a257ae4cff96cf534992cb98375647082765fc782010081ff81fe
+
+REGTOPIC, retry with a ticket:
+
+    # regtopic.req-id = 0x00000002
+    # regtopic.topic = SHA-256("example-service")
+    # regtopic.ticket = 0x0102030405060708090a0b0c0d0e0f10
+    # regtopic.ENR = the ENR above
+    # regtopic.topic-distances = [256, 255, 254]
+
+    07f8c98400000002a0acac0a3cfc659b9392c42a643065965e71cae5229afead
+    e460788cca53315f89900102030405060708090a0b0c0d0e0f10f888b84013c7
+    14ff5e0c1a966248f77dd04c447e1ea38889785327626e214dd523fe3a52778c
+    58a4cd104802ac56ca7df3bdb5b9b3c428d5976beb119957c397084a0b2e0182
+    6964827634826970847f000001826e670189736563703235366b31a10313d142
+    11e0287b2361a1615890a9b5212080546d0a257ae4cff96cf534992cb9837564
+    7082765fc782010081ff81fe
+
+REGCONFIRMATION, admitted:
+
+    # regconfirmation.req-id = 0x00000001
+    # regconfirmation.total = 1
+    # regconfirmation.ticket = (empty)
+    # regconfirmation.wait-time = 900000
+
+    08cb84000000010180830dbba0
+
+REGCONFIRMATION, ticket issued:
+
+    # regconfirmation.req-id = 0x00000001
+    # regconfirmation.total = 2
+    # regconfirmation.ticket = 0x0102030405060708090a0b0c0d0e0f10
+    # regconfirmation.wait-time = 12345
+
+    08da840000000102900102030405060708090a0b0c0d0e0f10823039
+
+REGCONFIRMATION, rejected:
+
+    # regconfirmation.req-id = 0x00000001
+    # regconfirmation.total = 1
+    # regconfirmation.ticket = (empty)
+    # regconfirmation.wait-time = 0
+
+    08c88400000001018080
+
+TOPICQUERY:
+
+    # topicquery.req-id = 0x00000003
+    # topicquery.topic = SHA-256("example-service")
+    # topicquery.topic-distances = [256, 255]
+
+    09ec8400000003a0acac0a3cfc659b9392c42a643065965e71cae5229afeade4
+    60788cca53315f89c582010081ff
+
+TOPICNODES, one advertisement:
+
+    # topicnodes.req-id = 0x00000003
+    # topicnodes.total = 1
+    # topicnodes.ENRs = [the ENR above]
+
+    0af892840000000301f88af888b84013c714ff5e0c1a966248f77dd04c447e1e
+    a38889785327626e214dd523fe3a52778c58a4cd104802ac56ca7df3bdb5b9b3
+    c428d5976beb119957c397084a0b2e01826964827634826970847f000001826e
+    670189736563703235366b31a10313d14211e0287b2361a1615890a9b5212080
+    546d0a257ae4cff96cf534992cb98375647082765f
+
+TOPICNODES, empty:
+
+    # topicnodes.req-id = 0x00000003
+    # topicnodes.total = 1
+    # topicnodes.ENRs = []
+
+    0ac7840000000301c0
+
 ## Cryptographic Primitives
 
 This section provides test vectors for the currently supported "v4" identity scheme.

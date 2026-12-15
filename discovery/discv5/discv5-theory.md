@@ -300,629 +300,735 @@ procedure on another, closer node.
 
 # Topic-based Service Discovery
 
-Topic-based discovery (**TopDisc**) extends Discovery v5 with a mechanism to discover nodes
-according to their provided services (topics). It allows nodes to advertise participation in a
-service and allows other nodes to discover those advertisements while reusing the existing Node
-Table and ENR mechanisms.
+Topic-based discovery (**TopDisc**, [DISC-NG paper]) extends Discovery v5 with a mechanism to discover nodes according to their provided services (topics). Nodes advertise participation in a service through registration operations, and other nodes discover those advertisements through lookup operations, while reusing the existing Node Table and ENR mechanisms.
 
-## Co-existence with Node Discovery
+In this document *service* and *topic* name the same thing: the `topic` field of a wire message
+carries the service identifier `s`. A **topic-distance** is the logarithmic distance
+`logdistance(s, n)` from the service identifier to a node ID. A **response packet** is one message
+sent in answer to a request, and the **reply** to a request is all the response packets that
+answer it.
 
-The TopDisc system builds on the basic routing of discv5. A TopDisc-capable node first
-joins the network using [FINDNODE] and populates its local node table, learning about
-TopDisc capable nodes. These nodes are then used to bootstrap service tables (see below).
-As registration and lookup operations proceed, TopDisc-capable nodes can also return
-additional nodes to improve the service tables, as described below.
-
-A TopDisc failure does not by itself imply an ordinary Discovery v5 failure. A node may be usable
-for ordinary node discovery but unusable for registration or lookup. Conversely, a node that
-fails ordinary Discovery v5 liveness checks ceases to be eligible for insertion into service
-tables.
+A TopDisc-capable node first joins the network using Discovery v5 [FINDNODE] and populates its node table, then
+uses the TopDisc-capable nodes it finds there, identified by the `ng` entry of their ENR, to fill
+its service tables. These nodes are found with unmodified Discovery v5 lookups, through any node.
+TopDisc requests are sent only to nodes
+with a supported `ng`, so other nodes never receive them.
 
 ## ENR Capability
 
-A node indicates support for service discovery messages by including the [ng ENR entry].
+A node indicates support for service discovery messages by including the [ng ENR entry] in its ENR.
 
     ng = <version>
 
-The value of `ng` is an unsigned integer identifying the supported TopDisc protocol
-version. Nodes whose ENR does not contain `ng`, or whose `ng` value is not supported by
-the local implementation are not inserted into service tables and are not selected for
-registration or lookup requests.
+The value of `ng` is an RLP-encoded unsigned integer in canonical form, not a list, identifying
+the supported TopDisc protocol version. Nodes whose ENR does not contain `ng`, or whose `ng` value
+is not supported by the local implementation, are not inserted into service tables and are not
+selected for registration or lookup requests.
 
 ## Services and Service Identifiers
 
-TopDisc operates on 32-byte service identifiers. A service identifier denotes a higher-level
-service, subnetwork, overlay, or protocol-specific discovery target.
+A service identifier is a 32-byte value in the same identifier space as Node IDs, so the Discovery
+v5 XOR distance applies between service identifiers and node IDs. Applications name a service with
+a string, chosen by the application, and hash it:
 
-Service identifiers are in the same 256-bit identifier space as Node IDs. This allows TopDisc to
-apply the Node Discovery v5 XOR distance function between service identifiers and node IDs.
+    s = SHA-256(service-string)
 
-The mapping from higher-level service names or application-specific parameters to service
-identifiers is defined by the relevant service binding. Such parameters MAY include, for example,
-protocol name, network name, fork identifier, client capability, subnet identifier, or other
-service-specific values.
-
-This document does not define a canonical derivation rule for service identifiers. The application
-can choose its identifiers freely.
+The input is the UTF-8 encoding of the string, with no length prefix, terminator or
+normalisation, so strings that differ in case are different services. Nodes referring to the same
+service must use the same string. TopDisc treats `s` as an opaque value.
 
 ## Node Roles
 
-A node that advertises `ng` capability in its ENR acts as a registrar, subject to local policy
-and resource limits.
+A node that advertises `ng` capability in its ENR acts as a **registrar**, subject to local policy
+and resource limits: it answers [REGTOPIC] and [TOPICQUERY] requests, admits advertisements into
+its **ad cache**, and returns them to discoverers. The wire specification also calls it the
+recipient of the request.
 
-A **registrar** accepts registration and lookup requests, admits advertisements into its
-local **ad cache**, and returns admitted advertisements to discoverers.
-
-A TopDisc-capable node may also act as an advertiser, a discoverer, or both.
-
-An **advertiser** participates in a service and registers advertisements for that service with
-registrars. A node acts as an advertiser only for services that it chooses to advertise.
-
-A **discoverer** queries registrars to obtain advertisements for a target service. A node acts as a
-discoverer only when it is looking up peers for a service.
-
-The roles are not mutually exclusive. A single node can simultaneously act as a registrar, advertise
-one or more services, and discover peers for one or more services.
+An **advertiser** registers advertisements for a service it participates in. A **discoverer**
+queries registrars for the advertisements of a service. A node can hold all three roles at once,
+for any number of services.
 
 ## Service Tables
 
-A service table `B(s)` is a per-service node table centred on service identifier `s`, rather than on
-the local node ID.
+A **service table** `B(s)` is a per-service table of registrars, centred on the service identifier
+`s` rather than on the local node ID. There are two kinds:
 
-Similar to the ordinary Node Table, `B(s)` is divided into distance buckets. The difference is the
-reference point used to assign nodes to buckets. In the ordinary node table, a node `n` is placed
-according to `logdistance(self, n)`, where `self` is the local node ID. In a service table, the same
-node `n` is placed according to `logdistance(s, n)`, where `s` is the service identifier.
+- An advertiser uses a **registration table** to choose where to place advertisements for `s`. It
+  is kept for as long as `s` is advertised.
+- A discoverer uses a **search table** to choose which registrars to query for `s`. It is filled
+  afresh for each search pass.
 
-For each `0 ≤ i < 256`, bucket `bᵢ(s)` contains TopDisc-capable nodes whose node IDs are at
-logarithmic distance `i` from the service identifier:
+`B(s)` below means the table of the operation concerned. Whether a node that both advertises and
+searches for `s` shares one structure is an implementation choice, provided each table's rules below
+still hold; this document describes two.
 
-    bᵢ(s) = { n | logdistance(s, n) = i }
+Like the Node Table, a service table is divided into distance buckets, but a node `n` is placed by
+`logdistance(s, n)` instead of `logdistance(self, n)`. `logdistance(s, n)` is the bit length of
+`s XOR n` read as a big-endian integer: `0` when the identifiers are equal and otherwise `1` to
+`256`, with larger values farther from `s`.
 
-Thus, `B(s)` gives the local node a service-centred view of the discovery network. Buckets closer to
-`s` contain nodes whose IDs are closer to the service identifier, while buckets farther from `s`
-contain nodes from progressively larger regions of the key space.
+Both tables have 18 buckets (`RegTableDepth` and `SearchTableDepth`), indexed from `0`, the
+farthest, to `17`, the closest:
 
-A node may maintain a service table for each service identifier for which it performs TopDisc
-operations. Advertisers use `B(s)` as an advertise table for service `s`; discoverers use `B(s)` as
-a search table for service `s`.
+| Bucket   | Holds nodes at topic-distance | Named in a request by the distance |
+|----------|-------------------------------|------------------------------------|
+| `i < 17` | `256 - i`                     | `256 - i`                          |
+| `17`     | `239` and below               | `239`                              |
 
-The registrar ad cache is separate from service tables. A registrar does not need to maintain `B(s)`
-for every service represented in its ad cache.
+The tables differ in what a bucket holds:
 
-### Bootstrap from Ordinary Node Discovery
+|                        | Registration table                                                   | Search table                               |
+|------------------------|----------------------------------------------------------------------|--------------------------------------------|
+| Bucket contents        | Up to `K_register` waiting or registered registrars, plus standby candidates up to `RegStandbyLimit = 20` | Up to `SearchBucketSize = 8` candidates    |
+| Limit per `/24` prefix | 1 registrar                                                          | 2 candidates                               |
+| A bucket has space when | it holds fewer than `RegStandbyLimit` standby candidates            | it holds fewer than `SearchBucketSize` candidates |
+| Distances requested    | every bucket with space ([Advertisement Placement](#advertisement-placement)) | buckets with space around the active bucket ([Updating the Search Table During Lookup](#updating-the-search-table-during-lookup)) |
 
-A node does not start advertisement placement or lookup from an empty service table.
+The `/24` limit applies to the node's **endpoint address**, with the same prefix length for both
+families. The endpoint address is the more global of the `ip` and `ip6` addresses in its ENR, in the
+order unspecified, loopback, link-local, private, any other address, or the `ip` address if both are
+equally global. Multicast addresses are ignored. [LAN addresses](#ip-similarity-tree) are exempt from
+the limit.
 
-The node first joins the Node Discovery v5 network using the standard bootstrapping procedure. It
-populates its ordinary local node table through the existing `PING`, `PONG`, `FINDNODE`, lookup,
-refresh, and liveness mechanisms.
+An **IPv4-mapped** IPv6 address (`::ffff:a.b.c.d`) is treated as the IPv4 address it contains
+wherever TopDisc classifies, compares, groups or scores an address: the endpoint address and its
+`/24` limit, the relay rule, admission control, LAN classification and the IP similarity tree.
+Otherwise all mapped addresses would share one `/24` prefix, and a node could move its IPv4 address
+out of the limits and scores applied to its IPv4 neighbours.
 
-For a service identifier `s`, the initial service table
+### Bootstrapping from Ordinary Node Discovery
 
-    B(s) = { b₀(s), b₁(s), ..., b₂₅₅(s) }
+A node does not start advertisement placement or lookup from an empty service table. It first
+joins the Discovery v5 network and populates its node table by the standard procedure. To build
+the initial `B(s)`, implementations should take the nodes in the node table, discard those without
+a supported TopDisc version or currently excluded by local usability policy, and insert the rest
+into their buckets. No liveness check is made: a node that does not answer a TopDisc request is excluded for
+`E` through the failed sets of the operation.
 
-is derived from the ordinary node table. When constructing this initial service table,
-implementations should:
-
-1. take nodes currently known in the ordinary node table;
-2. discard nodes whose ENR does not advertise a supported TopDisc version;
-3. discard nodes whose liveness has not been verified by the ordinary Node Discovery v5 table-maintenance rules;
-4. discard nodes currently excluded by local TopDisc usability policy;
-5. insert each remaining node into the corresponding bucket of `B(s)`.
-
-The resulting `B(s)` is soft state. It need not be complete before operations begin. If the
-ordinary node table contains too few nodes that can be used for operations, implementations
-should continue ordinary Node Discovery v5 refresh and lookup operations until more candidates are
-learned.
+`B(s)` is soft state and need not be complete before operations begin. With too few candidates,
+implementations should continue ordinary refresh and lookup until more are learned.
 
 ### Ongoing Maintenance of `B(s)`
 
-A service table is maintained from two sources:
-
-1. the ordinary Discovery v5 node table; and
-2. **auxiliary ENRs** learned through [NODES] delivered as a response to [TOPICQUERY].
-
-When a newly verified node advertising TopDisc capability is learned through ordinary discovery, it
-becomes eligible for insertion into relevant service tables.
-
-Responses to registration and lookup requests may include auxiliary ENRs selected from the
-responder's view of the service table. Such ENRs may be inserted into `B(s)` only after ENR
-validation, capability checking, and any local usability checks.
-
-Over time, this causes `B(s)` to become better aligned with the service identifier than the ordinary
-local node table, while still remaining anchored in ordinary Discovery v5 state.
+A node advertising TopDisc capability that enters the node table becomes eligible for the relevant
+service tables. Auxiliary ENRs from registration and lookup responses may be inserted after ENR
+validation, capability checking and local usability checks.
 
 ### Auxiliary ENR Selection
 
-TopDisc responses may include auxiliary ENRs. Auxiliary ENRs are routing information used by the
-requester to improve its local service table `B(s)`; they are not service lookup results.
+Auxiliary ENRs are routing information used to improve the requester's `B(s)`; they are not lookup
+results. A request may list topic-distances, in priority order, at which the requester's table has
+free space. An advertiser lists the distances of its registration buckets from farthest to closest.
+The same selection rule applies to registration and lookup responses.
 
-A request may carry a list of topic-distances at which the requester's service table has free space.
-A topic-distance is a logarithmic distance from the service identifier `s` to a node ID, and
-therefore identifies a bucket of `B(s)`.
+The registrar SHOULD use the list as a hint, and SHOULD return at most one ENR per listed distance
+`d`, for a TopDisc-capable node `n` with `logdistance(s, n) = d`.
 
-When such a list is present, the registrar SHOULD use it as a hint for auxiliary ENR selection. For
-each requested topic-distance `d`, the registrar SHOULD return at most one ENR for a TopDisc-capable
-node `n` such that:
+A registrar serves at most the first `AuxENRLimit = 8` listed distances, whether or not each yields
+an ENR, and MUST NOT return more than `AuxENRLimit` auxiliary ENRs for one request.
+It draws them from its ordinary node table, keeping
+TopDisc-capable nodes that pass the relay rule below, skips ENRs that fail local validation or
+usability checks, and picks one at random per distance. A distance with no eligible ENR yields
+none. An entry that is `0` or above `256` is ignored, a repeated entry yields at most one ENR, and
+an empty list requests none. Unlike [FINDNODE] responses, these ENRs are not restricted to nodes
+whose liveness the registrar has verified.
 
-    logdistance(s, n) = d
-
-The registrar may obtain such ENRs from any local source of known TopDisc-capable nodes, including
-an existing service table `B(s)`, the ordinary node table filtered to TopDisc-capable nodes, or an
-implementation-local cache. A registrar is not required to maintain a service table for every
-service represented in its ad cache.
-
-A recommended selection algorithm is:
-
-1. iterate over the topic-distances supplied by the requester;
-2. for each distance `d`, select at most one known TopDisc-capable node whose node ID satisfies
-   `logdistance(s, n) = d`;
-3. prefer pseudo-random selection when multiple eligible ENRs are available for the same distance;
-4. skip ENRs that fail local validation or usability checks;
-5. stop when all requested distances have been considered or when an implementation-defined cap on
-   auxiliary ENRs has been reached.
-
-Selecting at most one ENR per requested distance keeps responses compact and spreads coverage across
-the requester's free buckets. It avoids overrepresenting a single distance and reduces the ability
-of a responder to fill a response with many ENRs from one bucket.
-
-If the registrar has no eligible ENR for a requested distance, it omits that auxiliary ENR.
-
-The same auxiliary-ENR selection rule applies to registration responses and lookup responses.
+The **relay rule** decides whether a node's endpoint address may be passed to a peer. The address is
+rejected if it is invalid, unspecified or a special-purpose address, if it is a loopback address and
+the peer's address is not, or if it is a [LAN address](#ip-similarity-tree) and the peer's address is
+not. A registrar applies the rule to advertisements and auxiliary ENRs with the requester's address.
+A requester applies it to every returned ENR with the registrar's address.
 
 ### TopDisc Liveness and Temporary Exclusion
 
-A node advertising TopDisc capability is not automatically a usable registrar for every TopDisc
-operation. It may time out, return malformed responses, reject requests, or fail to implement the
-extension correctly.
+A TopDisc-capable node may still time out, return malformed responses or reject requests.
+Implementations should keep TopDisc-level usability state for nodes in `B(s)`.
 
-Implementations should therefore maintain TopDisc-level usability state for nodes in `B(s)`.
+A node that times out or rejects a registration request is removed from the registration table
+after that first failure and kept out for `E` through the failed set of the operation (see
+[Registration Procedure](#registration-procedure) and [Registrar Selection](#registrar-selection)).
+A partial lookup response is not a failure. After `E`, the node may return when the node table or
+an auxiliary ENR offers it, if its ENR is valid and has a supported TopDisc version. No liveness
+check or node-table membership is required, there or for any other insertion into `B(s)`.
 
-If a node in `B(s)` repeatedly fails to answer registration or lookup requests, times out, or
-returns malformed responses, implementations should temporarily exclude that node from selection for
-operations. Temporary exclusion may be implemented by removing the node from `B(s)`,
-suppressing its selection for a backoff period, or assigning it lower selection priority.
-
-Temporary exclusion is not a permanent blacklist. After the backoff period expires, the node may
-become eligible for re-insertion into `B(s)` if it is still present in the ordinary node table,
-still advertises TopDisc capability, and still satisfies ordinary Discovery v5 liveness
-requirements.
-
-Failure of a request does not by itself require removal from the ordinary Discovery v5
-node table. Retention in the ordinary node table continues to follow Discovery v5 liveness
-and table-maintenance rules.
+A timeout of a [REGTOPIC] before the [REGCONFIRMATION] arrives, or of a [TOPICQUERY] before any
+record that passes validation has arrived, counts as one liveness failure towards the ordinary node
+table. A request that the node answers, even with a rejection or a partial response, clears the
+consecutive failures counted so far. No other TopDisc failure counts. Retention in the ordinary
+node table otherwise follows Discovery v5 rules.
 
 ## Registrar Behaviour
 
 ### Ad Cache
 
-A registrar stores admitted advertisements in a bounded ad cache.
+A registrar stores admitted advertisements in a bounded ad cache, which answers lookups and is not
+a service table. An entry holds at least the service identifier, the advertiser ENR as admitted,
+and the expiry time. Registrars should return that ENR until the advertisement expires; advertisers
+should register with their current ENR.
 
-Each admitted advertisement expires after duration `E`. The ad cache has capacity `C`. A registrar
-stores at most one active advertisement for the same advertiser and service.
+Each admitted advertisement expires after `E = 15 min`, unless registrar policy removes it earlier,
+and is then no longer returned. The cache
+capacity `C = 1,000` is a hard limit: a registrar MUST NOT hold more than `C` advertisements.
 
-The ad cache is not a service table. It is registrar-local storage used to answer service lookup
-requests.
+A full cache computes `maxWaitTime` (see [Waiting-Time Function](#waiting-time-function)), so it
+normally quotes `maxWaitTime` minus the credited waiting time, which makes the advertiser abandon
+the attempt. Only if the credited waiting time is within `W_min` of `maxWaitTime` does it return a
+ticket whose waiting time is the time until the next advertisement in the cache expires; the
+advertiser retries then and keeps its accumulated waiting time. That time can be below `W_min`
+(see [Registration Procedure](#registration-procedure)).
 
-An ad cache entry contains at least:
+A registrar SHOULD remove an advertiser's advertisements, for all services, when its node table
+drops the advertiser after failed liveness checks. Advertisements of an advertiser that is not in the node table are kept until they
+expire.
 
-- the service identifier;
-- the advertiser ENR;
-- the expiry time;
-- any advertisement payload defined by the service binding or wire-format document.
-
-Implementations may maintain additional indices for efficient retrieval by service, expiry time,
-advertiser, and IP prefix.
-
-Expired advertisements are removed automatically. Once an advertisement expires, it is no longer
-returned in lookup responses.
-
-If a registrar receives a registration request for an advertisement that is already present in its
-ad cache, the registrar may treat the request as a renewal or ignore it, depending on the renewal
-semantics specified by the wire-format document. The registrar must not store duplicate active
-advertisements for the same advertiser and service.
+The registrar MUST NOT store duplicate active advertisements for the same advertiser and service.
+It answers a request for an advertisement already in the cache as admitted, with `wait-time` equal
+to `E`, and leaves the stored advertisement and its expiry unchanged. A ticket presented with such
+a request is still consumed if it would be credited (see [Tickets](#tickets)); an early ticket is
+returned unchanged before the cache is checked.
 
 ### Advertisements
 
-An advertisement states that the node identified by an ENR participates in a service/topic.
-
-An advertisement is defined as:
+An advertisement states that the node identified by an ENR participates in a service:
 
     ad = [topic, ENR]
 
-where:
-
-- `topic` is the 32-byte service/topic identifier;
-- `ENR` is the advertised node record.
-
-The advertisement digest is:
-
-    ad-digest = H(ad)
-
-where `H` is the digest function defined for ticket construction.
-
-If future versions allow service-specific advertisement payloads, the advertisement definition
-becomes:
-
-    ad = [topic, ENR, payload]
+where `topic` is the 32-byte service identifier and `ENR` is the advertised node record.
 
 ### Admission Control
 
-Registrars use admission control to decide whether and when an incoming registration request for an
-advertisement may be admitted to the ad cache.
+Admission is based on a **waiting-time mechanism**. If an advertisement is not admitted
+immediately, the registrar returns a ticket and a waiting time.
 
-Admission is based on a **waiting-time mechanism**. If an advertisement is not admitted immediately,
-the registrar returns a ticket and a waiting time. This mechanism promotes diversity in the ad cache
-and avoids requiring registrars to keep unbounded per-request state for pending registrations.
+Before computing a waiting time, the registrar checks the advertised ENR. It MUST reject the
+request if the ENR is invalid, if its node ID is not the sender's, if it has no entry for the
+packet's address family (`ip` for IPv4, `ip6` for IPv6), if that entry's address differs from the
+packet's source IP address, or if its entry for the other family holds an address that is
+unspecified, a special-purpose address or a [LAN address](#ip-similarity-tree) (see [REGTOPIC]).
+The ENR key decides which entry is checked: an `ip6` entry holding an
+[IPv4-mapped](#service-tables) address is the IPv6 entry, and its address is compared and
+classified as the IPv4 address it contains. Only IP addresses are compared: the UDP port is
+ignored. A rejection is answered with a [REGCONFIRMATION] carrying no ticket, a waiting time of
+`0`, and no auxiliary ENRs.
 
-When a registrar receives a registration request, it computes a waiting time from the current state
-of the ad cache and the incoming advertisement. If the effective remaining waiting time is less than
-or equal to zero, the advertisement is admitted. Otherwise, the registrar returns a ticket and a
-waiting time.
+If the effective remaining waiting time is at most `W_min = 1 sec`, the advertisement is admitted.
+Otherwise the registrar returns a ticket and the remaining waiting time. A registrar SHOULD NOT
+quote a waiting time below `W_min`. Two replies can still carry a shorter one: the next-expiry
+reply of a full cache and an early ticket returned unchanged. Advertisers MUST tolerate such quotes
+(see [Registration Procedure](#registration-procedure)).
 
-The registrar does not need to keep per-request state for pending registrations. Instead, the state
-needed to prove accumulated waiting time is carried by the advertiser in the registrar-issued
-ticket.
+The waiting time in a ticket is not binding: on each retry the registrar recomputes it from the
+current ad cache. Every decoded registration request is answered.
 
-The waiting time in a ticket is not binding. On each retry, the registrar recomputes the waiting
-time using the current ad cache state. The advertiser is admitted only when its accumulated waiting
-time is sufficient according to the recomputed waiting time.
+The registrar processes a [REGTOPIC] request in this order:
 
-If an advertiser retries too early, retries too late, omits the latest ticket, or presents an
-invalid ticket, the registrar treats the request as a new registration attempt or rejects it,
-depending on the wire-format rules.
+1. It checks the advertised ENR and rejects the request if a check above fails.
+2. It authenticates and classifies the ticket, if any. An early ticket is returned unchanged here.
+3. It credits an on-time or late ticket that it does not remember and remembers it. Any other
+   ticket credits no waiting time.
+4. If the cache holds an advertisement with the same node ID and service, it answers admitted.
+5. It computes the waiting time, then admits the advertisement or issues a ticket.
 
 ### Tickets
 
-A ticket is a registrar-issued, registrar-authenticated object that allows an advertiser to retry a
-registration attempt after waiting.
+A ticket is a registrar-authenticated object that lets an advertiser retry a registration after
+waiting. It is bound to the registrar that issued it, the service identifier and the advertiser's
+node ID. A registrar MUST reject a ticket that fails authentication, that it did not issue, or that
+was issued for another service or to another node: it credits no waiting time and treats the request
+as a new registration attempt, which it still answers. A ticket presented by another node is not
+consumed. The ticket is not bound to the advertised ENR, so an advertiser that changes its ENR under
+the same node ID keeps its ticket (see
+[Security Considerations](./discv5-rationale.md#topdisc-security-considerations)).
 
-A ticket is bound to a specific advertisement and registrar. The advertisement is denoted `ad` and
-includes the service identifier, the advertised ENR, and any service-specific advertisement payload.
-The ticket contains a digest of this advertisement, denoted `adDigest`.
+The ticket is opaque to the advertiser, which presents the latest one it received in its next
+attempt at the same registrar. The registrar does not check that a ticket is the latest it issued.
+Only the issuing registrar reads a ticket, so its encoding and authentication are implementation
+choices and not part of the wire format; for example, an HMAC-SHA256 tag of the ticket body followed
+by the body. A ticket contains enough authenticated information to verify:
 
-The advertiser uses the latest ticket issued by the registrar when retrying the registration. A
-ticket issued for one advertisement or registrar MUST NOT be accepted for a different registration
-request. In particular, a ticket issued for one service, advertised ENR, or advertisement payload
-MUST NOT be reused for another.
-
-The ticket is opaque to the advertiser. The advertiser does not interpret the ticket contents; it
-stores the latest ticket returned by the registrar and presents it in the next registration attempt
-to the same registrar. The exact ticket encoding, digest function, authentication mechanism,
-signature format, and signature domain are specified in the wire-format document.
-
-Algorithmically, a ticket contains enough authenticated information for the registrar to verify:
-
-- `adDigest`: the digest of the advertisement to which the ticket applies;
+- the service identifier and the advertiser's node ID;
 - `tinit`: the registrar-local time at which the ticket was first issued;
 - `tmod`: the registrar-local time at which the ticket was last modified;
 - `twait`: the remaining waiting duration reported to the advertiser;
 - `auth`: registrar authentication over the ticket contents.
 
-The registrar authenticates the ticket, for example by signing the ticket body or applying a
-registrar-local MAC. A registrar MUST reject a ticket that fails authentication or that was not
-issued by that registrar.
+`tinit` and `tmod` are used only by the registrar, and the advertiser waits for the relative duration `twait` on its own timer before retrying.
 
-The timestamps `tinit` and `tmod` are generated and interpreted only by the registrar. They are
-local to the registrar and are not compared against the advertiser's clock. The only timing value
-used by the advertiser is the relative waiting duration `twait` reported by the registrar in the
-registration response.
+The registrar answers every retry with a [REGCONFIRMATION]. Let `now` be its local time when
+processing the retry, `start = tmod + twait` the start of the ticket's window, `δ = 5 sec` the
+registration window and `ε = 10 sec` the late grace. The registrar treats an authenticated ticket
+according to when it is presented:
 
-A retry is valid only during the registration window associated with the ticket:
+- **Early** (`now < start`): the registrar returns the same ticket bytes it received, with
+  `start - now` as the waiting time, and no auxiliary ENRs. It does not evaluate the
+  waiting-time function and does not move the window.
+- **On time** (`start ≤ now < start + δ`): the ticket is credited with `waited = now - tinit`.
+- **Late** (`start + δ ≤ now < start + δ + ε`): the ticket is credited with the waiting time it
+  was scheduled to have, `waited = start - tinit`. If the registrar issues a new ticket in reply,
+  it sets that ticket's `tinit` to `now - waited`.
+- **Expired** (`now ≥ start + δ + ε`): the request is a new registration attempt (`waited = 0`,
+  `tinit = now`).
 
-    tmod + twait ≤ now ≤ tmod + twait + δ
+A ticket is credited once while the registrar remembers it. A registrar remembers each ticket it
+credits for `UsedTicketTTL = δ + ε` from the time of crediting, and treats any later presentation
+of it as a new registration attempt. It remembers up to `UsedTicketLimit = 16,384` tickets and
+drops the oldest entry when full.
 
-where `now` is the registrar's current local time when processing the retry, and `δ` is the
-registration window duration.
-
-The advertiser does not use `tmod` to schedule the retry and does not need its clock to be
-synchronised with the registrar's clock. The advertiser waits for the relative duration `twait`
-using its own local timer, then retries with the latest ticket. The registrar validates the retry
-window using its own clock when the ticket is presented again.
-
-When a returning advertiser presents a valid ticket, the registrar computes the accumulated waiting
-duration as:
-
-    waited = now - tinit
-
-where `now` and `tinit` are both interpreted according to the registrar's local clock.
-
-If the retry is too early, too late, does not include the latest ticket, includes a ticket whose
-`adDigest` does not match the advertisement in the current registration request, or includes an
-invalid ticket, the registrar SHOULD reject the request or treat it as a new registration attempt
-according to the registration rules.
-
-Because the ticket is bound to `adDigest`, changing the service identifier, advertised ENR, or
-service-specific advertisement payload during a registration attempt requires starting a new
-registration attempt or obtaining a new ticket for the updated advertisement.
+A request without a ticket is a new registration attempt.
 
 ### Waiting-Time Function
 
-The waiting-time function determines how long an advertisement must wait before admission.
+The waiting-time function is registrar-local: an advertiser only follows the waiting times it is
+given. The recommended function is:
 
-The function depends on the current ad cache occupancy, the number of cached advertisements for the
-same service, the IP similarity of the advertiser, and a safety constant. The waiting time shapes
-the contents of the ad cache and provides flow control at the registrar.
-
-The waiting time is:
-
-    w(ad) = E * 1 / (1 - c/C)^Pocc * ( c(ad.service)/c + score(ad.IP) + G )
+    base(c) = Wbase * E / (1 - c/C)^Pocc
+    w(ad)   = base(c) * c(ad.service) / (c + 1)  +  base(c) * score(ad.IP)  +  base(c) * G
 
 where:
 
-- `E` is the advertisement expiry duration;
-- `C` is the ad cache capacity;
-- `c` is the current number of advertisements in the cache; when `c = 0`, the service-similarity
-  term is defined as `0`.
-- `c(ad.service)` is the number of cached advertisements for the service being advertised;
-- `score(ad.IP)` is the IP similarity score computed from the advertiser's IP (ad.IP) in the
-  advertised ENR;
-- `Pocc` is the occupancy exponent;
-- `G` is the safety constant.
+- `c` is the current number of advertisements in the cache, and `c(ad.service)` the number for the
+  service being advertised; expired advertisements are removed before counting;
+- `score(ad.IP)` is the IP similarity score of the advertiser's IP in the advertised ENR;
+- `Pocc = 10` is the occupancy exponent;
+- `Wbase = 0.1` is the base waiting-time factor, so that `base(0) = E / 10`;
+- `G = 10^-7` is the safety constant.
 
-The occupancy component increases the waiting time as the ad cache approaches capacity. This limits
-the rate at which new advertisements can be admitted.
+The three terms are the service, IP and safety components. The service and IP components are each raised to their lower bound before the terms are added (see
+[Waiting-Time Lower Bound](#waiting-time-lower-bound)); the safety term has no lower bound. A term
+whose factor is `0` is `0`, also when `c = C` and `base(c)` is infinite.
 
-The service-similarity component increases the waiting time for services that are already well
-represented in the cache. This makes it easier for less represented services to obtain cache
-entries.
+The registrar caps the waiting time, and every recorded lower bound, at `maxWaitTime = 24 h` before
+converting it to its local duration type. It computes `w(ad)` in seconds and rounds it up to
+its local duration unit, for example nanoseconds; a result that is not positive, or not a number,
+is `0`. It rounds `wait-time` up to the next millisecond on the wire, and reads its clock once per
+request for the ticket credit, the waiting time and the admission.
 
-The IP-similarity component increases the waiting time for advertisers whose IP prefixes are
-overrepresented in the cache. This discourages a small number of IP prefixes from dominating the
-registrar's ad cache.
+For a returning advertiser the effective remaining waiting time is:
 
-The safety constant prevents the waiting time from becoming zero when the cache is sparsely
-populated and the incoming advertisement appears dissimilar to existing entries.
+    tremaining = w(ad) - waited
 
-When a returning advertiser presents a valid ticket, the registrar computes the effective remaining
-waiting time as:
-
-    tremaining = w(current-cache, ad) - (now - tinit)
-
-where `tinit` is the ticket creation time. The advertisement is admitted when `tremaining ≤ 0`.
+where `waited` is the waiting time credited to the ticket (see [Tickets](#tickets)). The
+advertisement is admitted when `tremaining ≤ W_min` and the cache has space.
 
 ### IP Similarity Tree
 
-Registrars maintain an IP-prefix tree over the IP addresses of admitted advertisements.
+The score `score(ad.IP)` measures whether an advertiser's IP address falls within prefixes that are
+overrepresented in the ad cache. Registrars keep separate trees for IPv4 and IPv6, each holding the
+addresses of admitted advertisements across all services, updated as advertisements are admitted
+and removed.
 
-The tree is used to compute the IP similarity score. Prefixes that are overrepresented in the ad
-cache increase the score, causing advertisements from similar IP prefixes to receive higher waiting
-times.
+Each edge corresponds to one bit of an IP address. Each vertex represents an IP prefix and stores a
+counter; the root counter gives the total number of addresses in the tree. To insert an address,
+let `N` be the root counter before the insertion and `K` the largest `k ≥ 1` with `2^k <= N`, capped
+at the address length, or `0` if there is no such `k`. The registrar increments the root and the
+vertices for prefix lengths `1` to `K`, and records `K` with the entry. Removing the address
+decrements the root and the same vertices. A vertex counter is therefore a count of the addresses
+whose insertion reached that vertex, not the exact number sharing its prefix.
 
-For IPv4, the tree has 32 levels below the root. Each edge corresponds to one bit of the IP address,
-and each vertex stores a counter. The root counter represents the total number of IP addresses
-represented in the ad cache.
+To score an address `x`, let `N` be the number of addresses in its tree. Only prefix lengths
+`k ≥ 1` with `2^k <= N` are considered, up to the address length; let `D` be their number. Let
+`c_k(x)` be the counter of the vertex for the first `k` bits of `x`, or `0` if it does not exist. A
+prefix contributes one point if it holds more than an even distribution would give:
 
-To score an IP address, the registrar walks the tree along the bits of the address. At each level,
-the registrar compares the observed counter for the corresponding prefix with the counter expected
-in a perfectly balanced tree. Prefixes that are overrepresented contribute to the score.
+    c_k(x) > N / 2^k
 
-The resulting score is normalised to the interval `[0, 1]`.
+The score is the fraction of the `D` prefixes that contribute a point, or `0` if `D = 0`:
 
-The tree is updated when advertisements are admitted or expire. When an advertisement is admitted,
-counters along the path corresponding to the advertiser's IP address are incremented. When the
-advertisement expires or is removed, those counters are decremented.
+    score(x) = number of points / D
 
-For IPv6, the same construction applies over 128 address bits. Implementations that support both
-IPv4 and IPv6 should define whether separate trees are maintained or whether addresses are mapped
-into a common representation.
+If an advertisement contains two addresses, `score(ad.IP)` is the larger of the two scores.
+An [IPv4-mapped](#service-tables) address is inserted and scored in the IPv4 tree. An
+advertisement whose `ip6` entry maps its `ip` address has that address inserted and scored once.
+
+Public IP addresses are not required to use TopDisc. A **LAN address** (a loopback, private or
+link-local address) always has a score of `0`.
 
 ### Waiting-Time Lower Bound
 
-Registrars enforce a lower bound on waiting times so that an advertiser cannot obtain a better
-effective waiting time by repeatedly requesting new tickets.
+Registrars enforce a lower bound on the service and IP components. Bounds are kept only in bounded
+structures, such as services in the ad cache and vertices of the IP similarity tree.
 
-Without a lower bound, a pending advertiser could repeatedly request new tickets in the hope that
-cache changes cause a lower waiting time. The lower-bound rule ensures that a new waiting time
-cannot improve on the old one by more than the elapsed time.
+A bound records a value `v` and the time `t` at which it was recorded. At time `now` its remaining
+value is `max(0, v - (now - t))`: it decays one second per second. When the registrar issues a
+ticket because the remaining waiting time exceeds `W_min`, it raises each bound to the component it
+just computed, if that component exceeds the bound's remaining value. A component of `maxWaitTime`
+or more is recorded as `maxWaitTime`. The next-expiry ticket of a full cache, an early ticket
+returned unchanged, and admissions do not change the bounds.
 
-Registrars do not maintain unbounded per-request lower-bound state for pending registrations.
-Lower-bound state is maintained only for bounded structures, such as:
+For a service `s` in the ad cache, the registrar keeps one bound for the service component. The
+charged component is the larger of the computed component and the bound's remaining value. The
+bound is dropped when the last advertisement for `s` leaves the cache.
 
-- services already represented in the ad cache; and
-- prefixes represented in the IP similarity tree.
-
-When a service `s` enters the ad cache for the first time, the registrar initialises lower-bound
-state for `s`. When a later ticket request for `s` arrives, the registrar computes the service
-waiting-time component and applies the stored lower bound before issuing a new ticket.
-
-For IP addresses, lower-bound state is maintained at the IP-tree vertex corresponding to the longest
-prefix match already present in the tree, without introducing new vertices only for pending
-requests. If multiple IP addresses map to the same vertex, the registrar aggregates their
-lower-bound state using a maximum.
+For IP addresses, the bound is kept at the IP-tree vertex for the longest existing prefix among the
+`D` prefix lengths considered, without creating vertices for pending requests. The charged IP
+component is the larger of the computed component and the largest remaining bound on any vertex
+along the address's path.
+With both an IPv4 and an IPv6 address, the larger of the two path bounds applies. A bound disappears
+with its vertex when the vertex counter reaches `0`.
 
 ## Advertiser Behaviour
 
 ### Advertisement Placement
 
-For each service `s` that a node advertises, the advertiser attempts to maintain up to `K_register`
-active or pending registrations in each bucket of its advertise table `B(s)`.
+For each service `s` it advertises, the advertiser attempts to maintain `K_register = 10` active or
+pending registrations in each bucket of its registration table (see [Service Tables](#service-tables)).
 
-Candidate registrars are selected from the corresponding bucket of the advertise table. Placement
-starts from the furthest bucket from `s` and progresses towards the closest bucket.
+Each bucket holds its registrars in three states: **standby** candidates not yet contacted,
+**waiting** registrars with an attempt in progress, and **registered** registrars holding an
+admitted advertisement. Whenever fewer than `K_register` registrars of a bucket are waiting or
+registered, a standby candidate becomes waiting and is contacted.
 
-The advertiser maintains per-bucket state for ongoing and active registrations. This state records
-the registrars for which an advertisement attempt is already pending or active, so that the
-advertiser does not repeatedly choose the same registrar when filling the same bucket.
+Candidates come from the ordinary node table, filtered to TopDisc-capable nodes, and from auxiliary
+ENRs, validated as advertisements are in [Result Delivery](#result-delivery). A candidate is not
+added to a bucket if:
 
-Within a placement cycle, registrar selection should not repeatedly return the same registrar from
-the same bucket.
+1. it is the advertiser itself, or already in the bucket;
+2. it is in the advertiser's failed set or overloaded set for `s` (see
+   [Registration Procedure](#registration-procedure));
+3. the bucket already holds `RegStandbyLimit` standby candidates;
+4. another registrar in the bucket has an address in the same `/24` prefix. A registrar holds its
+   prefix slot until it is removed from the bucket; or
+5. the candidate is an auxiliary ENR, and the registrar that returned it has already contributed a
+   candidate to that bucket, in this or an earlier reply.
 
-For each bucket `bᵢ(s)`, while the number of active or pending registrations in that bucket is below
-`K_register`, the advertiser selects a candidate registrar from `bᵢ(s)` and starts a registration
-attempt.
+A candidate already in the bucket whose ENR has a higher sequence number replaces the stored
+record, unless a request to that registrar is in flight. The `/24` limit is checked again for the
+new address; if the new address would exceed it, the registrar is removed from the bucket.
 
-If no eligible registrar remains in the bucket, the advertiser stops trying to fill that bucket
-during the current placement cycle. The bucket may be attempted again later after the service table
-is refreshed or after temporary exclusions expire.
+A registrar that the ordinary node table drops is removed from the registration buckets of every
+advertised service, unless a request to it is in flight, and its slot is filled from the standby
+candidates. It is not added to the failed set.
 
-Advertisement placement is continuous soft state. Advertisers periodically repeat placement and
-renewal so that advertisements remain available despite expiry, churn, registrar failure, and
-changes in the service table.
+While it registers for `s`, the advertiser SHOULD check every `RegRefillInterval` whether a bucket
+of its registration table has space and, if one has, offer the TopDisc-capable nodes of its
+ordinary node table to the registration table again, so that registrars that left the registration
+table, such as those whose advertisement expired, return as candidates. The offered nodes are
+checked as any other candidate.
+
+The advertiser schedules its requests as follows:
+
+- A ticket retry SHOULD NOT wait for a request to another registrar to finish.
+- When several buckets have a due attempt, the advertiser serves them in turn, one attempt per
+  bucket, starting with the farthest bucket.
+- Within a bucket, a due ticket retry goes before a first contact; otherwise the attempt due first
+  goes first.
+- When its registration table for `s` is empty, the advertiser re-reads its ordinary node table at
+  a bounded rate.
 
 ### Registration Procedure
 
-An advertiser registers an advertisement by sending a registration request to a selected registrar.
-The corresponding wire-format request is specified in [REGTOPIC].
+The first [REGTOPIC] for an advertisement carries no ticket. The registrar admits the advertisement,
+returns a ticket and a waiting time in a [REGCONFIRMATION], or rejects the request. If it returns a
+ticket, the advertiser waits for the given time and retries with the latest ticket, within the
+ticket's window. A retry may yield an updated ticket and a new waiting time. Any quoted waiting time
+may be longer than `E`.
 
-The first registration request for an advertisement is sent without a ticket. The registrar either
-admits the advertisement immediately or returns a ticket and a waiting time in a [REGCONFIRMATION] response.
+The advertiser SHOULD abandon an attempt when a single quoted waiting time, or the sum of the
+waiting times quoted in the attempt, exceeds `RegAttemptBudget = 1.5 * E`. On abandoning, the advertiser removes the
+registrar from the bucket, fills the slot from the standby candidates, and adds the registrar to its
+**overloaded set** for `s`, not its failed set. The overloaded set keeps a registrar out of the
+registration table, from any source, for `OverloadedTTL = E` from the time it was first added.
 
-If the registrar returns a ticket, the advertiser waits before retrying with the latest ticket. A
-single waiting interval SHOULD NOT exceed `E`, the advertisement expiry duration. If the registrar
-still cannot admit the advertisement after the retry, it may return an updated ticket and a new
-waiting time.
+The advertiser MUST treat a quoted waiting time below `W_min` as `W_min`: it waits at least `W_min`
+before retrying and keeps the registrar. The clamped value counts toward `RegAttemptBudget`. A
+quoted value too large for the advertiser's duration type is saturated, and so exceeds the budget.
+The lifetime in an admission is capped at `E`.
 
-The protocol does not define a fixed maximum total duration for a registration attempt. An
-implementation MAY abandon an attempt after a local timeout, after a configured maximum number of
-retries, or if the registrar is considered unusable according to local liveness policy.
+An attempt fails if the request times out before the [REGCONFIRMATION] arrives or the registrar
+rejects it. An undecodable packet is ignored, so it ends as a timeout; an invalid ENR is dropped per
+record and does not fail the attempt. A timeout after the [REGCONFIRMATION] does not fail the
+attempt: the advertiser keeps the confirmation and the ENRs received. On failure, the advertiser
+removes the registrar from the bucket, fills the slot from the standby candidates, and adds the
+registrar to its **failed set** for `s`, by node ID. A registrar in the failed set is not added to
+the registration table again, from any source, for `AskedFailedTTL = E` from the time it was first
+added.
 
-A registration attempt fails if the registrar is unreachable, rejects the request, returns malformed
-responses, the registration window is missed, a local retry or timeout limit is reached, or the
-registrar is otherwise considered unusable according to local liveness policy. On failure,
-the advertiser removes the registrar from the pending state for that bucket and may select another
-registrar.
+Only a timeout before the [REGCONFIRMATION] counts as a liveness failure towards the ordinary node
+table. A rejection is an answer.
 
-When registration succeeds, the advertisement remains stored by the registrar until it expires,
-unless it is removed earlier by registrar policy.
-
-Registration responses may include auxiliary ENRs selected from the registrar's view of the service
-table. The advertiser may use these ENRs to update its advertise table `B(s)` after validating the
-ENRs, checking TopDisc capability, and applying local usability policy. The recommended
-auxiliary-ENR selection rule is described in [Auxiliary ENR Selection](#auxiliary-enr-selection).
+After admission, the advertiser takes the advertisement's lifetime from the `wait-time` of the
+[REGCONFIRMATION]. The advertiser MAY cap the auxiliary ENRs it accepts per registration request.
 
 ### Renewal
 
-An admitted advertisement remains stored until its expiry time `E`.
-
-Advertisers should renew advertisements before expiry, or continuously maintain enough active and
-pending registrations, to preserve the target number of placements in each bucket.
-
-A renewal is a new registration attempt for an advertisement already admitted or about to expire.
-The exact renewal encoding and the treatment of duplicate registrations are specified by the
-wire-format document.
-
-If a renewal fails, the advertiser may attempt to register with another eligible registrar in the
-same bucket.
-
-Advertisers should treat registrations as soft state. The target is not to permanently bind a
-service to a fixed set of registrars, but to maintain sufficient active or pending placements across
-the service-centred key space.
+A registrar does not refresh the expiry of an advertisement it already holds (see
+[Ad Cache](#ad-cache)), so an advertiser keeps its registration state until the advertisement
+expires and does not re-register there before that. Renewal is a new registration after expiry, not
+tied to the registrar that held the advertisement. When an advertisement expires, the registrar leaves the bucket and the
+free slot goes to a standby candidate. The previous registrar becomes a candidate again when it is
+offered again, by the periodic refill from the node table (see
+[Advertisement Placement](#advertisement-placement)) or as an auxiliary ENR. Until the new
+registration is admitted, the bucket holds one advertisement fewer than `K_register`.
 
 ## Discoverer Behaviour
 
 ### Lookup Procedure
 
-A discoverer looking for service `s` queries registrars selected from its search table `B(s)`. The
-corresponding wire-format request is specified in [TOPICQUERY]. Lookup proceeds bucket by bucket,
-starting from the bucket furthest from `s` and progressing towards buckets closer to `s`. For each
-bucket `bᵢ(s)`, the discoverer selects candidate registrars from that bucket and queries up to
-`K_lookup` of them.
+A lookup uses a search table (see [Service Tables](#service-tables)) and runs as a sequence of
+search passes. Each pass fills a fresh search table from the ordinary node table, starts at the
+active bucket chosen by the previous pass, and keeps its own yield samples. The discoverer sends one
+query at a time.
 
-A registrar returns advertisements for service `s` in [TOPICNODES] responses. The discoverer
-validates the returned advertisements, extracts the advertised ENRs, and de-duplicates them by
-advertiser identity. Advertisements are candidate results for the target service. The lookup
-terminates when the discoverer has collected enough distinct advertisers for its local or
-service-specific purpose, or when no unqueried registrars remain. This local target is denoted
-`F_lookup` in this document. The value of `F_lookup` is determined by the application, service
-binding, or local implementation policy, rather than by the TopDisc lookup procedure itself. If
-fewer than `F_lookup` advertisers are found before all available candidate registrars are exhausted,
-the lookup returns the valid advertisers collected so far.
+The **active search bucket** defines the topic-distance region from which the discoverer currently
+prefers registrars. A new lookup starts at the farthest bucket, index `0`. The advertisement yield
+of responses then updates it: low yield moves it closer to `s`, sufficient yield keeps it, and
+consistently full responses move it farther from `s`.
 
-The same registrar should not be queried repeatedly during a single lookup unless the implementation
-has exhausted other candidates and chooses to retry according to local policy. If a queried
-registrar is unreachable, times out, or returns a malformed response, the discoverer treats that
-query as failed and continues with another candidate. Repeated failures may cause the registrar to
-be temporarily excluded from operations.
+#### Registrar Selection
 
-Lookup responses may also include auxiliary ENRs in [NODES] responses. These ENRs are not lookup
-results; they are auxiliary routing information used to improve the discoverer's search table
-`B(s)`. The recommended auxiliary-ENR selection rule is described in [Auxiliary ENR
-Selection](#auxiliary-enr-selection).
+Each query first selects an eligible unqueried registrar from the active bucket. If there is none,
+the discoverer considers neighbouring populated buckets on either side, expanding outward one bucket
+at a time; of two buckets equally far from the active bucket, the one farther from `s` goes first.
+Querying a registrar from such a fallback bucket does not itself change the active bucket, which
+changes within a pass only in response to observed advertisement yield. Within a bucket, the
+discoverer SHOULD select the registrar pseudo-randomly.
+
+The discoverer keeps two sets of registrars across the passes of a lookup. Each set holds a
+registrar for `AskedFailedTTL = E` from the time it was first added; adding it again does not
+extend that time.
+
+- The **answered set** holds registrars that answered a query. They are not unqueried candidates in
+  later passes.
+- The **failed set** holds registrars whose query failed. They are not inserted into the search
+  table, from any source, until they leave the set.
+
+A query has one of three outcomes:
+
+- It is **complete** when all packets of the announced `total` have arrived, whatever they hold,
+  even when they hold no record. An announced `total` above `QueryRespLimit` never completes (see
+  [Response Splitting](#response-splitting)). The registrar counts as having answered.
+- It is **partial** when it ends early after at least one record (advertisement or auxiliary ENR)
+  that passes validation has arrived. A query ends early on a timeout, on an error, or when
+  `QueryRespLimit` packets have arrived before the announced `total`. The registrar counts as
+  having answered.
+- It **fails** when the registrar is unreachable, or when the query ends early before any record
+  that passes validation has arrived. A failed registrar is removed from the search table.
+
+A registrar in the answered set that is offered to the search table again, from the node table or as
+an auxiliary ENR, becomes a spare. When no search bucket holds an unqueried candidate, the pass MAY
+re-ask one spare, at most one per pass. The recommended choice is the spare whose last query is the
+oldest. A registrar that answered or failed
+during the current pass is not asked again in that pass.
+
+The discoverer limits the distinct registrars it queries per `/24` prefix during a lookup, the
+**subnet query limit**, to
+`SearchSubnetLimit = 10` node IDs, by endpoint address, with LAN addresses exempt. A registrar counts against its prefix from
+the time it is selected for a query, for `E` from that first query, also if the query fails. A
+registrar from a prefix that already counts `SearchSubnetLimit` other node IDs is not inserted into
+the search table, and candidates and spares of such a prefix that the table already holds are
+dropped when the discoverer selects its next target, which can leave no candidate and end the pass.
+
+#### Advertisement Yield
+
+Each complete reply, as defined in [Registrar Selection](#registrar-selection), records one
+advertisement-yield sample for the responding registrar's bucket: the number of advertisement
+records in the [TOPICNODES] responses after per-record validation, the `F_return` size limit and
+de-duplication by node ID within the response, and before the `ng` capability check and the result
+filter. A complete reply with no advertisements contributes a sample of `0`.
+
+A partial response contributes a sample only if its count reaches `F` on its own: its count is a
+lower bound, which can show that yield is sufficient but not that it is low. A failed query
+contributes none.
+
+During a pass, each bucket retains its `SearchYieldWindow = 4` most recent samples. A response does
+not change the active bucket until the responding bucket has at least `SearchMinSamples = 2`
+samples. Let `samples` be those samples sorted in ascending order, and `m` their count. With
+zero-based indexing and integer division:
+
+    lower = samples[(m - 1) / 2]
+    upper = samples[m / 2]
+
+For odd `m` these are the median. For even `m` they are the two middle values, not averaged. Let
+`F = SearchYieldFloor = 8`, and `F_return = 16` the maximum number of advertisement ENRs a registrar
+may return for one query. For responding bucket `b` and closest bucket `last`, with `SearchMaxJump = 4`
+and real division in `F / upper`:
+
+    if lower >= F_return:
+        next = max(0, b - 1)
+    else if upper >= F:
+        next = b
+    else if upper == 0:
+        next = min(last, b + SearchMaxJump)
+    else:
+        jump = ceil(log2(F / upper))
+        next = min(last, b + min(jump, SearchMaxJump))
+
+The rule is evaluated on bucket `b`, which differs from the active bucket `a` when the query used a
+fallback registrar. The active bucket becomes `next` only if one of the following holds:
+
+1. `b` is at most `SearchAuxRadius = 1` buckets from `a`;
+2. `b` is farther from `s` than `a` (`b < a`) and `next <= b`; or
+3. `b` is closer to `s` than `a` (`b > a`) and `next > b`.
+
+Otherwise the sample is kept but the active bucket does not change.
+
+#### Pass Transitions
+
+A pass ends when no query is in flight, no released result waits to be read by the caller, and one
+of the following holds:
+
+1. `SearchPassQueries = 32` queries of the pass have completed, answered or failed;
+2. the active bucket has no unqueried candidate and holds at least `SearchMinSamples` yield samples;
+   or
+3. no search bucket holds an unqueried candidate and no spare can be re-asked.
+
+The next pass starts at the first of these that applies:
+
+1. If the pass started at the closest bucket, would otherwise start the next pass there as well,
+   and received no usable advertisement from any registrar, the farthest bucket, index `0`. A
+   usable advertisement is one that passed the validation and the `ng` check of
+   [Result Delivery](#result-delivery).
+2. If the active bucket was queried during the pass, every query to it failed, and no yield sample
+   placed it, the same bucket. Only one such retry pass is made: if the retry pass ends the same
+   way, the next pass starts one bucket closer to `s`, or at the closest bucket if it is there.
+3. If the pass ended by condition 1 or 2, or a yield sample placed the active bucket during the
+   pass, the active bucket. A yield sample places the active bucket when
+   [Advertisement Yield](#advertisement-yield) sets it to `next`, whether or not that changes it.
+4. Otherwise the pass ran out of candidates before the active bucket could decide, and the next
+   pass starts one bucket closer to `s`, unless the active bucket is already the closest bucket.
+
+The search continues with new passes until the caller closes the lookup or the discovery system
+shuts down.
+
+Each pass starts at least `SearchPassGap` after the previous pass started. A pass is idle if it
+delivered no result to the caller and either received no usable advertisement or leaves the next
+pass starting at the same bucket as itself. After `idle` consecutive idle passes, the next pass
+starts at least `min(SearchPassBackoff, SearchPassGap * 2^idle)` after the previous one. A pass that
+is not idle resets the spacing to `SearchPassGap`. The discoverer SHOULD back off this way, with
+`SearchPassGap = 2 sec` and `SearchPassBackoff = 60 sec`.
+
+#### Result Delivery
+
+The discoverer validates advertisements as it validates auxiliary ENRs. The ENR must be valid. Its
+endpoint address must pass the [relay rule](#auxiliary-enr-selection) and any configured network
+restrictions. An advertisement whose node ID was already returned by an earlier advertisement of the same query, in
+the same or another [TOPICNODES] packet, is dropped; this de-duplication is separate from that of
+the auxiliary ENRs. The discoverer then discards advertisements whose ENR does not advertise a
+supported `ng` version, drops an advertisement of itself, and extracts the advertised ENRs.
+
+The caller may stop the lookup when it has collected enough distinct advertisers. That target is
+caller-side and has no protocol-wide default. A caller stopping before its target retains the valid
+advertisers collected so far.
+
+The discoverer SHOULD NOT deliver the same advertiser repeatedly across passes. It records each
+delivered node, with its ENR sequence number, in a result filter for `E` after the delivery. While a
+node is recorded it is not delivered again, except once with an ENR whose sequence number is higher
+than the recorded one, which records the new number and restarts the entry's `E`. After that
+re-delivery the node is not delivered again until its entry expires. Within one pass,
+each node is delivered at most once. The filter has a bounded capacity; when it is full, the entry
+that expires first is dropped.
+
+The discoverer SHOULD mix results across registrars. Within a pass, results that pass the filter are
+queued per responding registrar. Release starts once `SearchMixRegistrars = 10` registrars have
+replied with results in the pass, or once the first result queued in the pass has waited
+`SearchMixWait = 5 sec`. Released results go out in rounds of one result from each registrar with
+results waiting, in the order the registrars first replied. A round with results from a single
+registrar goes out only once that registrar's queue has waited `SearchMixWait` since it last became
+non-empty. These conditions are checked whenever a query completes. A node queued by several
+registrars is delivered once, with the ENR that has the highest sequence number. When a pass ends,
+the discoverer sends no further query in it and releases every queued result in the same rounds, and
+the next pass starts after these results are read.
+
+The discoverer SHOULD stop sending queries while released results wait unread by the caller beyond
+a local limit, and resume when the caller reads.
 
 ### Lookup Responses
 
-A registrar receiving a lookup request for service `s` returns advertisements for that service from
-its ad cache. A registrar receiving a [TOPICQUERY] request for service `s` returns advertisements
-and auxiliary ENRs using the response format defined for `TOPICQUERY` in the wire specification.
-
-The registrar MUST NOT return expired advertisements. If more than `F_return` advertisements for the
-service are present in its ad cache, the registrar SHOULD return a pseudo-random subset of at most
-`Freturn` advertisements. The selection procedure SHOULD avoid deterministic bias towards the same
-advertisers across repeated lookup requests.
-
-A registrar may also return auxiliary ENRs selected from its view of the service table for `s`.
-These ENRs are not lookup results; they are auxiliary routing information used to improve future
-registration and lookup operations.
-
-The requester uses returned auxiliary ENRs to update its local service table `B(s)` after validating
-the ENRs, checking TopDisc capability, and applying local usability policy. The exact
-encoding of returned advertisements, auxiliary ENRs, and any topic-distance list is specified in the
-wire-format document.
+A registrar receiving a [TOPICQUERY] for service `s` returns advertisements from its ad cache and
+auxiliary ENRs, in the format defined in the wire specification. It MUST NOT return expired
+advertisements and MUST NOT return more than `F_return` advertisements for one query. With more
+than `F_return` in its cache, it SHOULD return a pseudo-random subset, without deterministic bias
+towards the same advertisers across repeated requests.
 
 ### Updating the Search Table During Lookup
 
-The discoverer updates `B(s)` using auxiliary ENRs returned in lookup responses.
+[TOPICQUERY] requests auxiliary ENRs, returned in [NODES] responses, normally for the active bucket
+and the search buckets within `SearchAuxRadius` of it, subject to valid indices and available space,
+listed from farthest to closest to `s`.
 
-An ENR learned through lookup is eligible for insertion into `B(s)` only if:
+An ENR learned through lookup is eligible for insertion into the search table only if:
 
 1. the ENR is valid;
-2. the ENR advertises TopDisc capability;
-3. the node is not temporarily excluded by local TopDisc usability policy;
-4. the node satisfies ordinary Discovery v5 liveness requirements, or is scheduled for ordinary
-   liveness verification.
+2. the ENR advertises a supported TopDisc version;
+3. the node is not temporarily excluded by local TopDisc usability policy, is not in the
+   lookup's failed set, and its `/24` prefix has not reached `SearchSubnetLimit` (see
+   [Registrar Selection](#registrar-selection));
+4. the node's endpoint address passes the [relay rule](#auxiliary-enr-selection) and any configured
+   network restrictions;
+5. the node is not the discoverer itself or a duplicate candidate, has not answered or failed
+   a query in the current pass, and is not in the lookup's answered set (such a node becomes a
+   spare, see [Registrar Selection](#registrar-selection));
+6. the destination search bucket has space; and
+7. the bucket's per-`/24` limit is not exceeded.
 
-Implementations may insert learned ENRs immediately with an unverified flag and verify liveness
-asynchronously.
+The per-bucket `/24` limit holds within one pass. A registrar that answered keeps its prefix slot for the rest of the pass; a registrar whose query
+failed releases it.
+
+A discoverer keeps at most `AuxENRLimit` auxiliary ENRs from one lookup reply (see
+[Response Splitting](#response-splitting)). From a single reply, at most one candidate is admitted into any given search
+bucket.
 
 ## Parameters
 
 The TopDisc algorithms use the following parameters:
 
-| Parameter    | Meaning                                                                | Default   |
-|--------------|------------------------------------------------------------------------|-----------|
-| `K_register` | Target number of active or pending registrations per bucket            | `5`       |
-| `K_lookup`   | Maximum number of registrar queries per bucket during lookup           | `5`       |
-| `F_return`   | Maximum number of advertisements returned by one registrar             | `10`      |
-| `F_lookup`   | Target for the number of distinct advertisers to collect during lookup | `30`      |
-| `E`          | Advertisement expiry duration                                          | `15 min`  |
-| `C`          | Registrar ad cache capacity                                            | `1000`    |
-| `δ`          | Registration retry window duration                                     | **`TBD`** |
-| `Pocc`       | Occupancy exponent in the waiting-time function                        | `10`      |
-| `G`          | Safety constant in the waiting-time function                           | `10^-7`   |
+| Parameter             | Meaning                                                                       | Value                   | Rationale                     |
+|-----------------------|-------------------------------------------------------------------------------|-------------------------|-------------------------------|
+| `E`                   | Advertisement lifetime                                                        | `15 min`                | [Values][r-values]            |
+| `C`                   | Registrar ad cache capacity, a hard limit                                     | `1,000`                 | [Values][r-values]            |
+| `δ`                   | Registration window after a ticket's waiting time                             | `5 sec`                 | [Values][r-values]            |
+| `ε`                   | Late grace after the window in which a ticket is still credited               | `10 sec`                | [Answers][r-answer]           |
+| `W_min`               | Admission slack and minimum quote; shorter quotes are waited as `W_min`       | `1 sec`                 | [Answers][r-answer]           |
+| `Wbase`               | Base waiting-time factor, `base(0) = Wbase * E`                               | `0.1`                   | [Waiting time][r-wait]        |
+| `Pocc`                | Occupancy exponent in the waiting-time function                               | `10`                    | [Waiting time][r-wait]        |
+| `G`                   | Safety constant of the waiting-time function, not lower-bounded               | `10^-7`                 | [Waiting time][r-wait]        |
+| `maxWaitTime`         | Cap on a computed waiting time and on recorded lower bounds                   | `24 h`                  | [Waiting time][r-wait]        |
+| `F_return`            | Maximum number of advertisements returned for one topic query                 | `16`                    | [Security][r-security]        |
+| `K_register`          | Target number of waiting or registered registrars per registration bucket        | `10`                    | [Values][r-values]            |
+| `RegTableDepth`       | Number of registration-table buckets                                             | `18`                    | [Values][r-values]            |
+| `RegAttemptBudget`    | Largest single or total quoted waiting time before an attempt is abandoned    | `1.5 * E`               | [Scheduling][r-schedule]      |
+| `RegRefillInterval`   | Interval between bucket-space checks that refill the registration table       | `60 sec`                | [Scheduling][r-schedule]      |
+| `SearchTableDepth`    | Number of search-table buckets                                                | `18`                    | [Values][r-values]            |
+| `SearchSubnetLimit`   | Distinct registrars queried per `/24` in a lookup, each counted for `E`       | `10`                    | [Values][r-values]            |
+| `SearchYieldFloor`    | Yield threshold for staying at the responding bucket instead of moving closer | `8`                     | [Adaptive search][r-adaptive] |
+| `SearchAuxRadius`     | Range around active bucket for aux requests and fallback replies moving it    | `1`                     | [Aux ENRs][r-aux]             |
+| `SearchMixRegistrars` | Release threshold: registrars that replied with results, checked per query    | `10`                    | [Filter and mix][r-filter]    |
+| `SearchMixWait`       | Release threshold: wait of first queued result or of a lone registrar's queue | `5 sec`                 | [Filter and mix][r-filter]    |
 
 ## Implementation Considerations
 
-### ENR Freshness
-
-Advertisers should send their current ENR when registering an advertisement.
-
-Registrars should store the ENR that was admitted and return that ENR in lookup responses until the
-advertisement expires or is renewed.
-
-### Clocks
-
-TopDisc does not require clock synchronisation between advertisers and registrars.
-
-Tickets carry registrar-generated timing information. Advertisers only need to wait for the duration
-indicated by the registrar before retrying.
-
 ### Response Splitting
 
-TopDisc responses may be split across multiple packets when supported by the wire protocol.
+TopDisc responses may be split across multiple packets. A requester waits `RespTimeout = 700 ms` for
+each response packet: the timer restarts when a response packet for the request arrives, and the
+request times out when none arrives within that time.
 
-Implementations should collect all response packets belonging to the same request until the
-announced response count is reached or the request times out.
+Responses to a request may arrive in any order and are matched by `request-id`. A registrar sets
+the same `total` in every response to a request. The requester uses the `total` of the first
+response it receives and ignores the others. It stops waiting once it has received that many
+responses, after any cap below; for a [REGTOPIC] it also needs the [REGCONFIRMATION].
 
-### Wire Encoding
+An advertiser caps the announced `total`
+of a [REGTOPIC] at `RegRespLimit = 8` but keeps waiting for the [REGCONFIRMATION] until it arrives,
+the request fails or times out, or `RegRespLimit` packets of any type have arrived for the request,
+which fails the attempt if none was the [REGCONFIRMATION].
 
-This document describes algorithms and data structures.
+A discoverer waits for at most the smaller of `total` and `QueryRespLimit = 24` packets of any
+type for a [TOPICQUERY].
+`QueryRespLimit` is `F_return + AuxENRLimit`, the most packets an honest reply needs when each packet
+carries one ENR. Reaching `QueryRespLimit` before the announced `total` ends the reply early (see
+[Registrar Selection](#registrar-selection)). The discoverer keeps at most `F_return` advertisements
+and at most `AuxENRLimit` auxiliary ENRs, and ignores further records without failing the reply.
+A registrar sends at most `ENRsPerPacket = 3`
+ENRs per [NODES] or [TOPICNODES] response. A registrar SHOULD send the [REGCONFIRMATION] first and
+SHOULD NOT announce a `total` above `RegRespLimit`.
 
-The exact encoding of TopDisc messages, ticket signatures, request identifiers, response splitting,
-returned advertisements, neighbour ENRs, and any application-specific advertisement payload is
-specified in the wire-format document.
+A node that limits the topic-distances it serves uses the earliest listed and ignores the rest, and
+still answers the request. A topic-distance list of more than `MaxTopicDistances = 256` entries is
+invalid and need not be answered. A node does not decode a [TOPICNODES] holding more than
+`MaxTopicNodes = 16` ENRs.
 
+[DISC-NG paper]: https://doi.org/10.1109/EuroSP60621.2024.00019
 [EIP-778]: ../enr.md
 [identity scheme]: ../enr.md#record-structure
 [handshake message packet]: ./discv5-wire.md#handshake-message-packet-flag--2
@@ -937,3 +1043,11 @@ specified in the wire-format document.
 [TOPICNODES]: ./discv5-wire.md#topicnodes-response-0x0a
 [NODES]: ./discv5-wire.md#nodes-response-0x04
 [ng ENR entry]: ../enr-entries/ng.md
+[r-answer]: ./discv5-rationale.md#why-answer-every-registration-request
+[r-wait]: ./discv5-rationale.md#why-change-the-waiting-time-function
+[r-aux]: ./discv5-rationale.md#why-return-auxiliary-enrs
+[r-security]: ./discv5-rationale.md#topdisc-security-considerations
+[r-adaptive]: ./discv5-rationale.md#why-use-adaptive-search
+[r-schedule]: ./discv5-rationale.md#why-schedule-registrations-per-bucket
+[r-filter]: ./discv5-rationale.md#why-filter-and-mix-lookup-results
+[r-values]: ./discv5-rationale.md#why-these-parameter-values
