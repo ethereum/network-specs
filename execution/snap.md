@@ -164,8 +164,7 @@ Rationale:
   addition, there is no consensus requirement for full nodes to be aware of the address
   pre-images.
 - The response is capped by byte size and not by number of accounts, because it makes the
-  network traffic more deterministic. As the state density is unknowable, it's also
-  impossible to delimit the query with an ending hash.
+  network traffic more deterministic.
 
 Caveats:
 
@@ -285,8 +284,7 @@ Notes:
 Requests a number of contract byte-codes by hash. This is analogous to the `eth/63`
 `GetNodeData`, but restricted to only bytecode to break the generality that causes issues
 with database optimizations. The intended purpose of this request is to allow retrieving
-the code associated with accounts retrieved via GetAccountRange, but it's needed during
-healing too.
+the code associated with accounts retrieved via GetAccountRange.
 
 - `reqID`: Request ID to match up responses with
 - `hashes`: Code hashes to retrieve the code for
