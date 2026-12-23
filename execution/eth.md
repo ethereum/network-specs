@@ -211,10 +211,12 @@ transactions is opaque, it is assumed that their `tx-data` provides values for `
 `gas-price`, `gas-limit`, and that the sender account of the transaction can be determined
 from their signature.
 
-- If the transaction is typed, the `tx-type` must be known to the implementation. Defined
+- If the transaction is typed, the `tx-type` must be known to the implementation and its
+  `tx-data` must decode according to the payload format defined for that `tx-type`. Defined
   transaction types may be considered valid even before they become acceptable for
   inclusion in a block. Implementations should disconnect peers sending transactions of
-  unknown type.
+  unknown type or with a `tx-data` payload that fails to decode for its `tx-type` (as
+  specified in [EIP-2976]).
 - The signature must be valid according to the signature schemes supported by the chain.
   For typed transactions, signature handling is defined by the EIP introducing the type.
   For legacy transactions, the two schemes in active use are the basic 'Homestead' scheme
