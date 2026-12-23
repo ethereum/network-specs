@@ -38,6 +38,7 @@ the application-level protocols for consensus and execution.
 ### Consensus Layer
 
 - [Beacon Chain Networking](./consensus/beacon.md)
+- [WOOF](./consensus/woof.md) -- broadcast of leanVM attestation proofs over Waggle.
 
 ## Specification File Versioning
 
