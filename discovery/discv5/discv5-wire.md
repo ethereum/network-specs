@@ -45,7 +45,8 @@ packets smaller than this size.
 
 Since low-latency communication is expected, implementations should place short timeouts
 on request/response interactions. Good timeout values are 500ms for a single
-request/response and 1s for the handshake.
+request/response and 1s for the handshake. TopDisc requests use a timeout of 700 ms for each response
+packet.
 
 When responding to a request, the response should be sent to the UDP envelope address of
 the request.
@@ -212,11 +213,26 @@ allowed maximum for `total`. If exceeded, additional responses may be ignored.
 When handling NODES as a response to FINDNODE, the recipient should verify that the
 received nodes match the requested distances.
 
-When NODES appears as a response to REGTOPIC or TOPICQUERY, it carries auxiliary ENRs
-selected from the responder's view of the service table for the requested topic. These
-ENRs are routing information for the requester to populate or refresh its own service
-table `B(s)`. They are not themselves topic registrants; the actual registered nodes are
-returned via TOPICNODES.
+When NODES appears as a response to REGTOPIC or TOPICQUERY, it carries auxiliary ENRs:
+candidate registrars from the recipient's ordinary node table, which say nothing about whether
+those nodes advertise `topic`. The advertisers registered for `topic` are returned in
+TOPICNODES.
+
+For each entry `d` in the request's `topic-distance` list, in list order, the recipient
+SHOULD return at most one ENR of a node `n` that meets all of these conditions:
+
+- `logdistance(topic, n) = d`. The distance is measured from `topic`, not from the
+  recipient's node ID as in FINDNODE.
+- The ENR advertises a supported `ng` version.
+- The node's endpoint address passes the [relay rule].
+
+When several nodes qualify for a distance, the recipient picks one at random. A distance
+with no such node contributes no ENR. An entry that is `0` or above `256` is ignored, a
+repeated entry yields at most one ENR, and an empty list requests no auxiliary ENRs. The
+recipient MUST NOT return more than `AuxENRLimit = 8` auxiliary ENRs for one request; it
+serves the earliest listed distances first, at most the first 8. Unlike FINDNODE,
+the recipient need not have verified that the node is alive. See the [theory section on
+auxiliary ENRs].
 
 ### TALKREQ Request (0x05)
 
@@ -242,18 +258,18 @@ response data.
 
 ### REGTOPIC Request (0x07)
 
-    message-data    = [request-id, topic, ENR, ticket,
+    message-data    = [request-id, topic, ticket, ENR,
                        [topic-distance₁, topic-distance₂, ..., topic-distanceₙ]]
     message-type    = 0x07
     topic           = 32-byte service / topic identifier
-    ENR             = current node record of sender
     ticket          = opaque byte array containing a ticket previously issued by the
-                      recipient registrar; empty (`0x80`) on first attempt
+                      recipient registrar; empty (`0x80`) on the first request
+    ENR             = current node record of sender
     topic-distanceₙ = positive integer log2 distance from `topic` where the sender's
                       service table `B(topic)` still has space
 
 REGTOPIC asks the recipient registrar to register the sender (identified by `ENR`) for
-service `topic`. If the sender has a ticket from a previous registration attempt with this
+service `topic`. If the sender has a ticket from a previous request to this
 registrar, it must present the ticket; otherwise `ticket` is the empty byte array.
 
 The `topic-distance` list carries the sender's "send me ENRs at these distances" hint to
@@ -261,9 +277,25 @@ the recipient: when returning auxiliary ENRs, the recipient should prefer ENRs w
 distance to `topic` matches one of the listed values, so the response helps the sender
 populate its service table.
 
-REGTOPIC is always answered with a single REGCONFIRMATION response. The recipient may
-additionally send zero or more NODES responses carrying auxiliary ENRs selected from its
-view of the service table.
+The list is in priority order: a recipient that caps the number of auxiliary ENRs serves the
+earliest listed distances first. A sender names its closest table bucket as the largest
+distance that bucket holds, `257 - depth` for a table of `depth` buckets (239 at depth
+18); see the [theory section on service tables].
+
+A decoded REGTOPIC is always answered with a single REGCONFIRMATION response, including
+requests that the registrar rejects and requests carrying an invalid, expired or already used
+ticket. The recipient may additionally send zero or more NODES responses carrying auxiliary
+ENRs (see NODES). It sends no NODES responses when it rejects the request or answers a ticket
+presented before its window.
+
+The registrar MUST reject the request if `ENR` is not a valid node record, if its node ID
+is not the sender's, if it has no entry for the packet's address family (`ip` for IPv4, `ip6`
+for IPv6), if that entry's address differs from the packet's source IP address, or if its
+entry for the other family holds an address that is unspecified, a special-purpose address or
+a [LAN address]. An IPv4-mapped address, in `ip6` or as the packet's source, is compared and
+classified as the IPv4 address it contains. Only IP addresses are compared: the UDP port is ignored. An `ENR` that does not decode as a record makes
+the message undecodable and it is not answered; a decoded `ENR` that fails signature
+verification is rejected.
 
 See the [theory section on tickets] and [theory section on registrar admission control]
 for the registrar's waiting-time semantics.
@@ -273,26 +305,47 @@ for the registrar's waiting-time semantics.
     message-data = [request-id, total, ticket, wait-time]
     message-type = 0x08
     request-id   = request-id of REGTOPIC
-    total        = total number of responses (REGCONFIRMATION + NODES) to the request
-    ticket       = ticket issued by the registrar for the next attempt;
+    total        = total number of responses (REGCONFIRMATION + NODES) to the request, an
+                   RLP unsigned integer of at most 255
+    ticket       = ticket issued by the registrar for the next request;
                    empty byte array (RLP: `0x80`) when the registration was admitted
-    wait-time    = milliseconds to wait before submitting the next REGTOPIC attempt
-                   with the returned `ticket`. When `ticket` is empty, `wait-time` carries
-                   the advertisement lifetime instead.
+                   or rejected
+    wait-time    = RLP unsigned integer: milliseconds to wait before submitting the next
+                   REGTOPIC with the returned `ticket`. When `ticket` is empty,
+                   `wait-time` carries the advertisement lifetime instead, or `0` for a
+                   rejection.
 
 REGCONFIRMATION is the response to REGTOPIC. It is sent immediately by the registrar and
-plays two roles, distinguished by the length of `ticket`:
+plays three roles, distinguished by `ticket` and `wait-time`:
 
-- If `ticket` is the empty byte array, the advertisement has been admitted to the
-  registrar's ad cache. `wait-time` indicates the advertisement lifetime; the advertiser
-  should renew before that lifetime elapses to remain in the cache.
-- If `ticket` is non-empty, the advertisement was not admitted on this attempt. The
-  sender must wait at least `wait-time` milliseconds and re-attempt the registration with
-  the returned `ticket`. See the [theory section on tickets] and the [theory section on
-  the waiting-time function].
+- If `ticket` is the empty byte array and `wait-time` is non-zero, the advertisement is in
+  the registrar's ad cache. `wait-time` indicates the advertisement lifetime. The advertiser
+  caps it at its own advertisement lifetime `E`.
+- If `ticket` is non-empty, the advertisement was not admitted by this request. The
+  sender must wait at least `wait-time` milliseconds before sending another REGTOPIC with
+  the returned `ticket`, and may abandon the attempt as described in the [theory section on
+  the registration procedure]. A registrar SHOULD NOT quote a `wait-time` below `W_min`
+  (1,000 ms). An advertiser MUST treat a smaller `wait-time` as `W_min`: it waits at least
+  `W_min` before retrying and keeps using the registrar. See the [theory section on
+  tickets] and the [theory section on the waiting-time function].
+- If `ticket` is the empty byte array and `wait-time` is `0`, the registrar rejected the
+  request. `total` is `1`. The advertiser MUST NOT treat the advertisement as admitted and
+  adds the registrar to its failed set for `E`. A rejection shows that the registrar is
+  reachable; it is not a liveness failure.
+
+When the sender presents a ticket before its window, the registrar answers with the same
+`ticket` bytes it received and the remaining wait in `wait-time`, and sends no NODES
+responses, as described in the [theory section on tickets].
+
+An advertiser MUST accept any `wait-time` that decodes. A value too large for its local
+duration type is saturated to the largest value it can hold, which exceeds any attempt
+budget.
 
 The `total` field announces the total number of responses (this REGCONFIRMATION plus any
 NODES messages carrying auxiliary ENRs) that the registrar will send for this request.
+Responses may arrive in any order and are matched by `request-id`. The registrar sets the
+same `total` in every response; the requester uses the value of the first response it
+receives.
 
 ### TOPICQUERY Request (0x09)
 
@@ -306,49 +359,64 @@ NODES messages carrying auxiliary ENRs) that the registrar will send for this re
 TOPICQUERY asks the recipient to return registered advertisers for the given `topic` from
 its ad cache. The recipient sends zero or more TOPICNODES responses containing matching
 advertiser ENRs, and may additionally send zero or more NODES responses carrying
-auxiliary ENRs selected from its service-table view (see NODES).
+auxiliary ENRs (see NODES). A recipient with neither advertisements nor auxiliary ENRs to
+return sends a single empty TOPICNODES response with `total` set to `1`.
 
 The `topic-distance` list serves the same purpose as in REGTOPIC: it tells the recipient
 which log2 distances from `topic` the sender's service table still has room for, so the
-recipient can choose useful auxiliary ENRs to include in its NODES responses.
+recipient can choose useful auxiliary ENRs to include in its NODES responses. The list is in priority order, as in REGTOPIC. A discoverer lists the distances from farthest to closest to `topic`.
 
-See the [theory section on lookup responses] for the discoverer-side termination semantics
-(distinct-advertisers count) and the [theory section on parameters] for `Freturn`.
+See the [theory section on lookup responses] for the registrar side, the [theory section on
+the lookup procedure] for how the discoverer uses the responses, and the [theory section on
+parameters] for `F_return`.
 
 ### TOPICNODES Response (0x0A)
 
     message-data = [request-id, total, [ENR, ...]]
     message-type = 0x0a
     request-id   = request-id of TOPICQUERY
-    total        = total number of responses (NODES + TOPICNODES) to the request
+    total        = total number of responses (NODES + TOPICNODES) to the request, an RLP
+                   unsigned integer of at most 255
 
 TOPICNODES is the dedicated response to TOPICQUERY carrying advertiser ENRs that are
 currently registered for the requested topic in the recipient's ad cache. Multiple
 TOPICNODES messages may be sent for a single TOPICQUERY.
 
 The `total` field announces the total number of responses (TOPICNODES messages plus any
-NODES messages carrying auxiliary ENRs) the recipient will send for this request.
-Implementations may place a limit on the allowed maximum for `total`; if exceeded,
-additional responses may be ignored.
+NODES messages carrying auxiliary ENRs) the recipient will send for this request. As for
+REGTOPIC, responses may arrive in any order and the first `total` received applies.
+The requester waits for at most `QueryRespLimit` responses. A reply that reaches this limit
+before the announced `total` ends early, and the [theory section on registrar selection]
+specifies when such a reply still counts as an answer.
+Implementations may also limit list lengths and the
+number of ENRs per response; see the [theory section on response limits] for the limits.
 
-The recipient should return only non-expired advertisements from its ad cache. When the
-ad cache contains more than `Freturn` advertisements for the topic, the recipient
-selects which advertisements to return; the exact selection policy is implementation
-defined.
+The recipient MUST NOT return expired advertisements from its ad cache and MUST NOT return
+more than `F_return` advertisements for one query. When the ad cache contains more than
+`F_return` advertisements for the topic, the recipient SHOULD return a pseudo-random subset
+of `F_return` of them, as specified in the [theory section on lookup responses].
 
 TOPICNODES carries only registered advertisers. Auxiliary routing information for the
 sender's service table is carried separately via NODES responses.
 
 ## Test Vectors
 
-A collection of test vectors for this specification can be found at
-[discv5 wire test vectors].
+A collection of test vectors for this specification, including the TopDisc messages, can be
+found at [discv5 wire test vectors].
 
 [handshake section]: ./discv5-theory.md#handshake-steps
 [theory section on tickets]: ./discv5-theory.md#tickets
+[theory section on the registration procedure]: ./discv5-theory.md#registration-procedure
 [theory section on registrar admission control]: ./discv5-theory.md#admission-control
 [theory section on the waiting-time function]: ./discv5-theory.md#waiting-time-function
 [theory section on lookup responses]: ./discv5-theory.md#lookup-responses
+[theory section on the lookup procedure]: ./discv5-theory.md#lookup-procedure
+[theory section on registrar selection]: ./discv5-theory.md#registrar-selection
+[theory section on auxiliary ENRs]: ./discv5-theory.md#auxiliary-enr-selection
+[theory section on service tables]: ./discv5-theory.md#service-tables
+[relay rule]: ./discv5-theory.md#auxiliary-enr-selection
+[LAN address]: ./discv5-theory.md#ip-similarity-tree
 [theory section on parameters]: ./discv5-theory.md#parameters
 [EIP-778]: ../enr.md
+[theory section on response limits]: ./discv5-theory.md#response-splitting
 [discv5 wire test vectors]: ./discv5-wire-test-vectors.md

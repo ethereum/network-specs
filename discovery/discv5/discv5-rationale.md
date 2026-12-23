@@ -378,15 +378,13 @@ The following performance goals are specific to TopDisc service discovery.
 Lookup should be able to find advertisements without immediately concentrating requests at
 the nodes closest to the topic identifier.
 
-TopDisc lookup starts from buckets far from the topic identifier and progresses towards
-buckets closer to it. In each bucket, the discoverer queries up to `K_lookup` registrars.
-This allows popular topics to be discovered before reaching the closest buckets, reducing
-hotspots near the topic identifier.
+The [TopDisc lookup procedure] begins in search buckets far from the service identifier and
+adapts its preferred distance according to observed advertisement availability. Sparse responses
+move lookup closer, where advertiser placements and discoverer queries are more likely to
+overlap. Consistently full responses permit lookup to move farther away.
 
-For less popular topics, lookup can continue toward buckets closer to the topic
-identifier, where advertisers and discoverers are more likely to overlap. This provides a
-structured search process while avoiding the cost of blind random sampling across the
-whole discovery network.
+The goal is to spread lookup load across the service-centred key space while retaining
+the ability to converge toward the service identifier for less widely advertised services.
 
 ### Efficient Discovery for Small Topics
 
@@ -394,37 +392,34 @@ Topic discovery should remain efficient even when the target topic is advertised
 small fraction of nodes in the global discovery network.
 
 Random sampling over the ordinary node discovery network is robust, but it may require
-many probes before finding enough peers for a rare topic. TopDisc reduces this cost by
-allowing advertisers to place topic advertisements at registrars and allowing discoverers
-to query registrars selected from topic-centred service tables.
+many probes before finding enough peers for a rare topic. TopDisc reduces this cost through [advertisement placement] at registrars and by allowing
+discoverers to query registrars selected from [service tables].
 
 ### Bounded Registrar Storage
 
 A registrar should be able to bound the amount of memory it dedicates to topic discovery.
-TopDisc addresses this through a bounded ad cache with capacity `C`. Advertisements are
-soft state and expire after duration `E`, so storage is reclaimed automatically unless
-advertisers renew their advertisements.
+TopDisc addresses this through a bounded [ad cache]. Advertisements are soft state and
+expire, so storage is reclaimed automatically unless advertisers renew their advertisements.
 
 ### Stateless Registration Operations
 
 A registrar should not be required to store any state for advertisers waiting to be
-admitted. TopDisc uses tickets to carry pending-registration state back to the advertiser.
-The registrar can validate a returning advertiser using the ticket, without keeping
-per-request state for every pending registration attempt.
+admitted. TopDisc uses [tickets] to carry pending-registration state back to the advertiser.
+This allows the registrar to validate a later retry without keeping per-request state
+for every pending registration attempt.
 
 ### Compact Responses
 
-TopDisc responses should remain small enough for UDP-based discovery. Advertisements
-returned by a registrar are capped by `F_return`. Auxiliary ENRs are selected with an
-implementation-defined total cap, and the recommended selection rule returns at most one
-auxiliary ENR per requested topic-distance. This keeps responses compact while still
-helping requesters improve their service tables.
+TopDisc responses should remain small enough for UDP-based discovery. The [lookup response]
+and [auxiliary ENR selection] rules bound the advertisements and auxiliary routing
+information returned to a requester. This keeps responses compact while still allowing
+requesters to improve their service tables.
 
 ### Incremental Service-Table Improvement
 
 A node should be able to start TopDisc operations before it has a complete service table
-for a topic. A service table is soft state. It is initially derived from the ordinary node
-table and then refined using auxiliary ENRs returned by TopDisc responses. This allows
+for a topic. As described in [service tables], a service table is soft state. It is initially derived
+from the ordinary node table and can subsequently be refined using [auxiliary ENRs]. This allows
 lookup and advertisement placement to begin with partial knowledge and improve over time.
 
 ## Service Discovery Security Goals
@@ -438,8 +433,7 @@ A malicious advertiser may attempt to fill registrar ad caches with its own
 advertisements, or with advertisements for services it controls, so that honest
 advertisements are delayed or excluded.
 
-TopDisc mitigates this attack by using bounded ad caches and waiting-time-based admission
-control. Advertisements that increase cache occupancy or reduce cache diversity receive
+TopDisc mitigates this attack using the bounded [ad cache] and [admission control]. Advertisements that increase cache occupancy or reduce cache diversity receive
 longer waiting times.
 
 ### Registrar Resource Exhaustion
@@ -448,8 +442,7 @@ A malicious node may send many registration attempts, retries, or malformed requ
 attempt to exhaust registrar memory, CPU, or bandwidth.
 
 TopDisc mitigates memory exhaustion by avoiding unbounded per-request registrar state for
-pending registrations. Pending registration state is carried by advertisers in
-registrar-authenticated tickets. Registrars may also apply local rate limits, request
+pending registrations. Pending registration state is carried by advertisers using [tickets]. Registrars may also apply local rate limits, request
 validation, and temporary exclusion policies for nodes that repeatedly fail TopDisc
 operations.
 
@@ -462,20 +455,21 @@ This may be attempted by flooding registrars with competing advertisements, by r
 incomplete or misleading lookup responses, or by trying to control nodes in parts of the
 key space relevant to a topic.
 
-TopDisc mitigates this risk by distributing advertisement placement across the
-topic-centred key space, by using multiple registrars, and by allowing discoverers to
-query registrars across multiple buckets rather than relying on a single topic-specific
-location.
+TopDisc mitigates this risk through distributed [advertisement placement] across the
+topic-centred key space and through the [TopDisc lookup procedure], which can query
+registrars across multiple buckets rather than relying on a single topic-specific location.
 
 ### Service Eclipse
 
 A malicious actor may attempt to make discoverers of a target topic receive only
 advertisements for malicious nodes.
 
-TopDisc reduces the effectiveness of this attack by requiring discoverers to collect
-advertisements from multiple registrars and by encouraging diversity in registrar ad
-caches. Parameters such as `F_lookup`, `F_return`, `K_lookup`, and `K_register` control
-the trade-off between lookup cost and diversity of sources.
+Using advertisements from multiple registrars and encouraging diversity in registrar ad caches
+can reduce the effectiveness of this attack. The [lookup response] limits how much one
+registrar can return, [advertisement placement] distributes advertisements across registrars,
+and the lookup [mixes results](#why-filter-and-mix-lookup-results). Lookup does not enforce a
+minimum number of distinct responding registrars: one registrar may supply all the usable
+results.
 
 ### Service-Table Poisoning
 
@@ -483,8 +477,7 @@ A malicious registrar may return misleading auxiliary ENRs in TopDisc responses 
 to pollute the requester's service table.
 
 Implementations mitigate this by validating returned ENRs, requiring a supported TopDisc
-capability before inserting nodes into service tables, applying ordinary Node Discovery v5
-liveness checks, and temporarily excluding nodes that repeatedly fail TopDisc operations.
+capability before inserting nodes into service tables, and temporarily excluding nodes that fail TopDisc operations (see [service-table update rules]).
 Auxiliary ENRs are routing information, not lookup results, and should not be treated as
 proof that a node participates in the requested topic.
 
@@ -540,11 +533,88 @@ adversary could generate node IDs close to a chosen topic identifier and attempt
 control advertisement storage or lookup results for that topic.
 
 TopDisc therefore does not rely only on the closest nodes to a topic identifier.
-Advertisers maintain placements across buckets of a topic-centred table. Discoverers query
-registrars starting from buckets far from the topic identifier and progress towards
-buckets closer to it, querying up to `Klookup` registrars per bucket. This keeps discovery
-distributed while still ensuring that advertiser and discoverer walks converge toward the
-topic identifier when more search effort is needed.
+[Advertisement placement] distributes advertisements across the service-centred key space,
+while the [TopDisc lookup procedure] can adapt the distance from which registrars are
+queried. The rationale for that adaptation is discussed in
+[adaptive search](#why-use-adaptive-search).
+
+## Why Use Adaptive Search?
+
+Always searching close to the service identifier concentrates lookup traffic and trust on a
+small registrar population. Remaining too far away makes sparse services difficult to discover.
+A fixed number of queries at every distance cannot adapt to differing service popularity.
+
+The [TopDisc lookup procedure] therefore steers by the advertisement yield of each search
+bucket. A yield sample counts the records as the registrar sent them, before the discoverer's
+own filtering, because it measures how many advertisements registrars at that distance hold.
+Counting after the result filter would make a registrar look sparse once the discoverer had
+seen its advertisements, and would drive the search inward although the registrar is dense. A
+partial response counts only if it reaches `SearchYieldFloor`, because its count is a lower
+bound: it can show that a bucket is dense enough, but not that it is sparse.
+
+The jump size follows from [advertisement placement]. Advertisers aim for `K_register`
+registrations in every bucket, while each bucket closer to the service identifier holds about
+half as many registrars, so advertisements per registrar roughly double with each bucket
+inward. A bucket yielding `upper` advertisements per query is about `log2(SearchYieldFloor /
+upper)` buckets farther out than the first bucket expected to reach the floor, so the search
+jumps there directly. Density grows toward the service identifier, so a reply from a fallback
+bucket moves the active bucket only when it contradicts that: low yield closer in, or sufficient
+yield farther out. A pass at the closest bucket that finds nothing restarts at the farthest
+bucket, so a lookup finds the first advertisers of a service that had none. Registrars are
+picked at random within a bucket so that discoverers of one service do not converge on the same
+registrars.
+
+A floor limits the load on registrars, and its value sets the speed of the search. In a
+30,000-node [simulation][sim-floor] of one large service, floors of 2 and 4 settled where a response carries about four advertisements and took
+1,330 s and 1,297 s to find 90 % of the service's providers. Floors of 8 and 12 took 377 s and
+352 s, against 401 s with no floor, with half of its queries. With a floor of 8 the busiest
+registrar received about 2,000 queries, against about 150,000 with no floor. `SearchYieldFloor`
+is 8, the lowest of these values that keeps the speed of a search with no floor.
+
+## Why Search in Passes?
+
+A lookup has no natural end: the caller reads results for as long as it needs peers. The
+[TopDisc lookup procedure] therefore runs as a series of bounded passes. The cap of
+`SearchPassQueries` bounds a pass even when auxiliary ENRs keep refilling the active bucket.
+
+Registrar ad caches change on the time scale of `E`, and asking the same registrar again sooner
+mostly returns advertisements the discoverer already has, so the answered set keeps these
+registrars out of later passes for `E`. One spare re-ask per pass, of the registrar asked
+longest ago, keeps a lookup going when every known registrar has been asked. The failed set
+keeps a dead node from being picked in every pass. A bucket whose queries all failed gets one
+retry pass, so that a single dead registrar cannot hold the search at one distance.
+
+Passes that find nothing new are spaced out, doubling from `SearchPassGap` up to
+`SearchPassBackoff`. In a 30,000-node [simulation][sim-backoff] with late-joining advertisers, a 60 s cap cut
+the TOPICQUERY requests received by the busiest registrar from 2,806 without back-off to 565. A
+late joiner in a topic with fewer than 10 providers was found 0.6 s later at the median and 10
+s later at the 90th percentile. For topics with 10 to 99 providers, t90, the time until a
+searcher has found 90 % of its topic's providers, went from 321 s to 350 s; a 300 s cap raised
+it to 510 s.
+
+The discoverer stops sending queries while results wait unread, so that a slow caller does not
+cause queries whose results it would not use.
+
+## Why Filter and Mix Lookup Results?
+
+Successive passes query different registrars, which often hold the same advertisers. The result
+filter keeps the caller from receiving the same advertiser again for `E`. An advertiser that
+changes its ENR is delivered once more, so the caller learns the new record, but only once, so
+that an advertiser cannot reach the caller repeatedly by updating its record.
+
+Without mixing, a caller that stops after its first few results would depend on a single
+registrar, which a malicious registrar could fill with sybil advertisements. In a 30,000-node
+[simulation][sim-mixer], mixing cut the share of searches whose first results were all sybils
+from 21.3 % to 0.15 %.
+Mixing does not remove the eclipse risk of a large `F_return`; see [Eclipse Risk and
+`F_return`](#eclipse-risk-and-f_return).
+
+`SearchMixRegistrars` is 10. In one simulation run of 50,000 nodes, with 20 % sybil nodes on
+100 /24 networks and all IP limits applied, the share of searches that received only sybils in
+their first 16 results fell from 0.25 % with 5 registrars to 0.02 % with 10. Recall and the
+sybil share of all results remained approximately unchanged. The mean sybil share of the first
+16 results rose from 38.5 % to 41.3 %. The median first result on this run's single large topic
+arrives later, at 0.60 s rather than 0.30 s in the simulation's latency model.
 
 ## Why Topic-Centered Service Tables?
 
@@ -553,7 +623,7 @@ global discovery network and for finding nodes close to arbitrary node IDs. For 
 discovery, however, advertisers and discoverers need a shared reference point: the topic
 identifier.
 
-A service table is centred on the topic identifier rather than on the local node ID. This
+A [service table] is centred on the topic identifier rather than on the local node ID. This
 gives advertisers and discoverers for the same topic a compatible view of the key space.
 An advertiser uses the service table to choose registrars for advertisement placement. A
 discoverer uses the service table to choose registrars for lookup.
@@ -563,8 +633,8 @@ discovery state and refined using auxiliary ENRs returned by TopDisc responses.
 
 ## Why Use Registrars?
 
-A registrar is a TopDisc-capable node that stores admitted advertisements and returns them
-to discoverers.
+The TopDisc [node roles] define registrars as the nodes that store admitted advertisements
+and return them to discoverers.
 
 Registrars decouple advertisers from discoverers. Advertisers do not need to be online at
 the exact moment a discoverer performs a lookup, as long as their advertisements remain
@@ -577,8 +647,8 @@ central registry or trusted topic-specific bootstrap node.
 
 ## Why Use an Ad Cache?
 
-A registrar stores admitted advertisements in an ad cache. The ad cache has bounded
-capacity, and each advertisement expires after a fixed duration. The fixed advertisement
+Registrars store admitted advertisements in a bounded [ad cache], where advertisements
+are maintained as expiring soft state. The fixed advertisement
 lifetime gives advertisers predictable soft state. Once admitted, an advertisement remains
 available. Advertisers can therefore schedule renewal rather than continuously
 re-registering at every moment.
@@ -587,9 +657,16 @@ The cache bounds registrar storage and makes advertisements soft state. Advertis
 renew or replace advertisements over time, which allows the system to adapt to churn,
 failures, and changes in service participation.
 
-The ad cache is separate from the service table. The service table is used to select
-registrars for registration and lookup. The ad cache is the registrar's local storage of
-advertisements that can be returned to discoverers.
+The cache is a hard limit. A full cache does not evict an admitted advertisement, so that a new
+advertiser cannot push out an honest one by asking.
+
+A registrar also drops the advertisements of an advertiser that its ordinary node table has
+dropped for failing liveness checks, since returning them would send discoverers to a node that
+is likely gone for the rest of the advertisement lifetime.
+
+The [ad cache] and [service table] serve different purposes: the former stores
+advertisements at a registrar, while the latter provides the service-centred view used
+to select registrars.
 
 ## Why Use Admission Control?
 
@@ -597,8 +674,8 @@ Registrars have finite storage. If every registration request were admitted imme
 popular topics or malicious advertisers could dominate the ad cache and crowd out other
 advertisements.
 
-TopDisc uses admission control to decide when an advertisement may enter the cache.
-Admission is based on a waiting-time function. Advertisements that would increase cache
+TopDisc [admission control] uses a [waiting-time function] to regulate when an
+advertisement may enter the cache. Advertisements that would increase cache
 occupancy or reduce diversity receive longer waiting times.
 
 This makes flooding more expensive, promotes diversity across topics and IP prefixes, and
@@ -606,7 +683,7 @@ helps ensure that less popular topics can still obtain representation in registr
 
 ## Why Should Advertisers Wait?
 
-Waiting time is the registrar's main admission-control mechanism.
+The [waiting-time function] is the registrar's main admission-control mechanism.
 
 The waiting time makes it costly to flood registrars with advertisements, limits the rate
 at which the ad cache fills, and gives the registrar a way to prefer advertisements that
@@ -620,7 +697,8 @@ the cost of waiting before advertisements are admitted.
 
 ## Why Use Tickets?
 
-Tickets allow a registrar to enforce waiting without storing unbounded per-request state.
+The [ticket mechanism] allows a registrar to enforce waiting without storing unbounded
+per-request state.
 
 A ticket records the advertisement binding and registrar-generated timing information
 needed to show that the advertiser has waited. The ticket is carried by the advertiser and
@@ -631,8 +709,63 @@ This design prevents pending registrations from consuming unbounded registrar me
 an advertiser never returns, the registrar does not need to clean up per-request state for
 that advertiser.
 
-Tickets are bound to the advertisement being registered. This prevents a ticket issued for
-one topic or advertised ENR from being reused to register a different advertisement.
+Tickets are bound to the topic and the advertiser's node ID. This prevents a ticket issued for
+one topic or node from being reused for another topic or by another node. A ticket is not bound
+to the advertised ENR; see [Ticket Transfer](#ticket-transfer).
+
+## Why Answer Every Registration Request?
+
+An advertiser cannot tell a silent registrar from a dead one. A request dropped without an
+answer ends as a timeout: the registrar enters the failed set for `E` and takes a liveness
+failure in the advertiser's node table, and the advertiser loses a working registrar.
+
+In a 25,000-node [testbed run][tb-ghosts] with churn and unreachable ("ghost") nodes, with registrars that answer
+nothing to a ticket outside its window, TopDisc searchers found a median of 35.7 % of their
+topic's providers, against 72.3 % with plain discv5. In that run 96 % of the ticket retries
+arrived after the 5 s window and were dropped without an answer; these made up 76 % of all
+REGTOPIC timeouts. The [tickets] rules therefore answer every request.
+
+The retries that did arrive inside the window were late, relative to its start, by 50 ms at the
+median and 3.8 s at the 99th percentile. The late grace `ε` credits a retry that misses the
+window by a few seconds with the wait it was scheduled to have, instead of restarting its wait.
+`ε` is short against `E`, so a ticket cannot be redeemed long after it was earned, and the
+ticket issued in reply is re-based so that the lateness is not credited later either.
+
+A ticket is credited once while the registrar remembers it. Otherwise an advertiser whose
+advertisement was removed could present the ticket that admitted it again and obtain a full
+lifetime without waiting. An early ticket is returned unchanged because a re-issued ticket
+would be a second valid ticket for the same window, which the memory of credited tickets would
+not recognise. It also keeps an early retry from learning the current waiting time.
+
+An honest registrar can quote less than `W_min`, for a full cache's next expiry or an early
+ticket's remaining wait, so the advertiser waits `W_min` instead of dropping it. A hostile
+registrar that answers every retry with a zero wait
+gains little: the advertiser sends it at most one request per `W_min`, per-bucket scheduling
+keeps it from delaying the other buckets, and the clamped waits add up to `RegAttemptBudget`,
+after which the attempt is abandoned.
+
+## Why Schedule Registrations Per Bucket?
+
+A ticket retry is useful only inside its window. With a single sender per advertised topic, a
+due retry waits behind every first contact ahead of it, each of which can take a 700 ms timeout
+when the registrar is dead, and misses its window. Several concurrent senders keep one
+unresponsive registrar from holding back the rest.
+
+Serving buckets in turn keeps a bucket with many new candidates from delaying the retries of
+another bucket. Within a bucket, a due retry goes first because its window is about to pass and
+a first contact can wait. The priority is per bucket, so that registrars that answer every
+request with a ticket cannot take all the senders.
+
+After `E`, every advertisement in a registrar's cache has been replaced, so a registrar that
+still has not admitted the advertisement is overloaded or malfunctioning, and the advertiser
+does better with another one. That registrar answered, so it goes to a separate overloaded set
+rather than the failed set.
+
+The failed set applies to every source, so that auxiliary ENRs and the node table do not offer
+a failed registrar again at once.
+
+Renewal takes the next standby candidate rather than the same registrar, which spreads an
+advertiser's advertisements over more registrars across successive lifetimes.
 
 ## Why Recompute Waiting Times?
 
@@ -649,8 +782,8 @@ justify it.
 
 ## Why Include Service Similarity?
 
-The service-similarity component increases waiting time when the incoming advertisement is
-for a topic that is already well represented in the registrar's ad cache.
+The [waiting-time function] includes a service-similarity component that accounts for how
+well represented the advertised topic already is in the registrar's ad cache.
 
 This prevents popular topics from crowding out less represented topics. It also helps less
 popular topics obtain cache entries even when the total registration demand is high.
@@ -661,8 +794,8 @@ A malicious actor may create many node identities from a small number of physica
 IP prefixes. Counting only node IDs would not distinguish this behaviour from a diverse
 set of independent advertisers.
 
-The IP-similarity component increases waiting time for advertisements whose IP prefixes
-are already overrepresented in the cache. This discourages a small number of IP prefixes
+The [IP similarity tree] provides the IP-similarity component used by the
+[waiting-time function] to enforce diversity among advertiser addresses. This discourages a small number of IP prefixes
 from dominating the ad cache.
 
 This approach is more flexible than a fixed rule such as "only one node per prefix". Fixed
@@ -670,15 +803,35 @@ prefix limits can harm honest users behind NATs, shared hosting providers, or ot
 infrastructure. A similarity score instead increases cost gradually as concentration
 increases.
 
-## Why Use a Safety Constant?
+LAN addresses are not scored and are exempt from the `/24` limits. A registrar admits an
+advertisement only if its ENR address equals the packet source, so it accepts a LAN address only
+from its own network, where a prefix says nothing about who controls a node.
 
-If an advertisement is for an underrepresented topic and comes from an underrepresented IP
-prefix, the service-similarity and IP-similarity components may both be small.
+## Why Change the Waiting-Time Function?
 
-The safety constant ensures that the waiting time does not become zero in such cases. This
-provides a baseline admission cost and helps prevent the ad cache from being filled too
-quickly by advertisements that appear diverse only because they use random topic
-identifiers or diverse IP prefixes.
+The [waiting-time function] differs from the form in [DISC-NG], which multiplies
+`E / (1 - c/C)^Pocc` by `c(ad.service)/c + score(ad.IP) + G` for a small safety constant `G = 10^-7`.
+
+`G` is kept, as an additive term multiplied by the occupancy factor. It adds less than `W_min`
+while the cache is less than about 69 % full, so at light load the admission slack absorbs it.
+Near full occupancy it is the only cost charged to a new service from a diverse address: it
+reaches `E` at about 84 % occupancy and `RegAttemptBudget` at about 85 %, which keeps the last
+places free and is the flow control [DISC-NG] intends; see [Admission Near Full
+Occupancy](#admission-near-full-occupancy).
+
+Using `max(c(ad.service)/c + score(ad.IP), 10^-6)` instead of an additive `G` would charge a new service from
+a diverse address almost nothing at any occupancy.
+
+The service term divides by `c + 1` instead of `c`, which defines it for an empty cache
+without a special case. The factor `Wbase = 0.1` scales the occupancy term, so that an empty
+cache charges at most `E / 10` for a fully similar advertisement.
+
+The waiting time reaches about `3 * 10^10` seconds at 86 % occupancy, out of range for a 64-bit
+nanosecond duration. An overflowing conversion can turn a long wait into an immediate
+admission, so the waiting time is capped at `maxWaitTime` before the conversion. The cap is far
+above `RegAttemptBudget`, so a capped quote still makes the advertiser move to another
+registrar. For the same reason, advertisers saturate a `wait-time` that does not fit their
+duration type.
 
 ## Why Use a Waiting-Time Lower Bound?
 
@@ -686,28 +839,31 @@ If waiting times could decrease freely as the ad cache changes, advertisers woul
 incentivised to repeatedly request new tickets in the hope of obtaining a shorter wait.
 This would create unnecessary traffic and processing load.
 
-The lower-bound mechanism ensures that a new waiting time cannot improve on a previous
-waiting time by more than the elapsed time. It removes the incentive to repeatedly request
-new tickets while keeping registrar state bounded.
+The [waiting-time lower bound] limits how fast the service and IP components of a new waiting
+time can fall, which reduces the incentive to repeatedly request new tickets. The limit lasts
+only as long as a bound does: a bound disappears with the service's last advertisement or its
+branch of the IP similarity tree, and the safety term has none.
 
-The lower-bound state is maintained only for bounded structures, such as topics already
-present in the ad cache and prefixes represented in the IP similarity tree.
+The lower-bound state is maintained only for bounded structures, such as topics that have
+advertisements in the ad cache and prefixes represented in the IP similarity tree.
 
 ## Why Return Auxiliary ENRs?
 
 A service table is initially derived from the ordinary node table. However, the ordinary
 node table is centred on the local node ID, not on the topic identifier. It may therefore
 contain few nodes in buckets that are important for a particular topic. TopDisc responses
-can include auxiliary ENRs selected from the responder's view of the topic-centred key
-space. Advertisers and discoverers can use these ENRs to refine their local service
-tables. Returned ENRs are auxiliary routing information, not lookup results.
-Implementations must validate them and check TopDisc capability in the ENR before
+can include auxiliary ENRs selected from the registrar's ordinary node table by distance to
+the topic. Advertisers and discoverers can use these ENRs to refine their local service
+tables. Returned ENRs are auxiliary routing information, not lookup results. One ENR per
+listed distance spreads them across the requester's free buckets and stops a registrar from
+filling a response from one bucket. Implementations must validate them and check TopDisc capability in the ENR before
 inserting them into service tables.
 
-When a request includes topic-distances where the requester has free space, the responder
-returns at most one auxiliary ENR per requested distance. This keeps responses compact and
-avoids overrepresenting a single bucket. It also limits the ability of a malicious
-responder to flood the requester’s service table with many ENRs from one distance.
+During lookup, auxiliary candidates are requested for the active search bucket and its
+immediate neighbours (`SearchAuxRadius = 1`), which replenishes candidates near the part of the
+key space being searched. In a 30,000-node [simulation][sim-aux] with the service sizes of a discv5 crawl, this radius cut the total number of TOPICQUERY requests from
+35.4 million, with auxiliary ENRs requested for every bucket with free space, to 2.7 million.
+Every service with fewer than 10 providers was still found in full.
 
 ## Why Support Mixed Deployments?
 
@@ -722,6 +878,199 @@ still participate in ordinary node discovery.
 TopDisc-capable nodes advertise support in their ENR. This allows implementations to build
 service tables from ordinary node discovery state while selecting only nodes that can
 handle TopDisc messages.
+
+## Why These Parameter Values?
+
+Where a measurement or a bound supports the value of a
+[parameter](./discv5-theory.md#parameters), this section gives it. Any other value is a working
+value rather than an optimum.
+
+### Advertisement Lifetime
+
+`E` is 15 minutes. In a 24-hour [crawl][tb-churn] of the discv5 network, nodes left at 1.7 to 3.4 % per
+hour, depending on how long a silence counts as leaving. With continuous renewal, that leaves
+0.2 to 0.4 % of advertisement time pointing at a departed node at 15 minutes, against 0.8 to
+1.2 % at 60 minutes. A 5-minute lifetime would save under 0.3 percentage points and about triple
+renewal traffic. In a 25,000-node [testbed run][tb-dead] with continuous churn, 59 of 85.7 million
+search results pointed at nodes that had been down longer than `E`.
+
+The value is not an optimum: 30 minutes also stays under 1 % across all nodes, at about half the
+renewal traffic. [DISC-NG] uses the same 15 minutes.
+
+### Ad Cache and Waiting Times
+
+`C` is 1,000. A 25,000-node [simulation][sim-capacity] with the service sizes of a discv5 crawl
+and no attackers compared 500, 1,000, 2,500 and 5,000, averaged over three runs. From 5,000 to 1,000,
+the advertisements held by the busiest registrar fell from 1,011 to 233 and its REGTOPIC
+requests from 68,800 to 50,500. Recall stayed at 100 %, and t90 for services with 1,000 or more
+advertisers rose from 109 s to 116 s. Advertisers abandoned a registrar more often, 131 times
+per advertiser against 23. At 500, abandonment about doubled again for a further fall to 138
+advertisements. Occupancy of the busiest registrar stopped at 20 to 28 % at every size.
+
+`Pocc` is 10 and `Wbase` is 0.1; [the waiting-time
+rationale](#why-change-the-waiting-time-function) gives their effect. `G` is the value from the
+[DISC-NG] paper. `W_min` is 1 s: a remaining wait below it is too short to be worth another
+round trip. `δ` is 5 s and `ε` is 10 s.
+
+### Registration Table
+
+A larger bucket places more advertisements, but the traffic it adds falls on the peak
+registrars nearest the service identifier: each bucket closer to the identifier covers half as
+much of the key space, so about half as many registrars take the same `K_register`
+advertisements. [DISC-NG] states the same trade-off: a larger `K_register` makes an advertiser
+easier to find, at the cost of more communication and storage.
+
+`K_register` is 10. The table gives a 50,000-node [simulation][sim-regtable] with the service
+sizes of a discv5 crawl, `C` of 1,000 and no attackers, averaged over two runs. Registrars per advertiser is the median number
+of registrars holding one advertiser's advertisements. Discovery time is t90 for services with
+1,000 or more advertisers.
+
+| `K_register` | Registrars per advertiser | REGTOPIC received per registrar, median / 99th percentile | Median admission wait | Discovery time |
+|---:|---:|---:|---:|---:|
+| 3  | 24 | 140 / 5,000  | 0.06 s | 396 s |
+| 5  | 36 | 242 / 7,900  | 0.18 s | 328 s |
+| 10 | 60 | 512 / 15,300 | 1.2 s  | 246 s |
+| 16 | 82 | 844 / 22,700 | 4.3 s  | 232 s |
+
+Discovery improves most up to 10. At 16 it improves by a further 6 %, while the load grows by
+about 65 %.
+
+`RegTableDepth` is 18. The closest bucket covers 2^-17 of the key space and absorbs anything
+closer, so it reaches `K_register` registrars only at about 1.3 million nodes, and the depth
+does not limit placement at the current network size. A smaller depth merges the registrars
+nearest the identifier into one bucket, which lowers the peak load but leaves rare services
+harder to find. In one 50,000-node [simulation][sim-depth] with 1,000 services of
+Zipf-distributed size, a depth of 10 cut the REGTOPIC requests received by the busiest
+registrar from 44,314 to 25,652. It raised t90 for services with fewer than 10 advertisers from
+0.96 s to 23.9 s, and for 10 to 99 advertisers from 0.96 s to 4.7 s. Recall did not change.
+
+`RegStandbyLimit` is 20, enough candidates to replace a full bucket twice, which keeps the
+state of one bucket to 30 registrars.
+
+Some values are local to one node and do not affect other nodes, so the specification leaves
+them to the implementation. The number of concurrent senders per service is local; it only has to
+be large enough that a ticket retry rarely waits for a timeout to a dead registrar to finish. The rate
+at which an advertiser re-reads its node table when its registration table is empty only has to
+keep the registration loop from spinning when the table is nearly empty. `OverloadedTTL` is `E` because the registrar's cache has then turned over.
+`RegAttemptBudget` is `1.5 * E`: the extra half lifetime keeps a quote close to `E` from ending
+the attempt.
+
+### Search Table and Pacing
+
+`SearchTableDepth` is 18, the same as the registration table, so that a bucket covers the same
+part of the key space in both. `SearchBucketSize` is 8, which keeps at most 144 candidates held
+at once. Results are not sensitive to the shape of this table: in a 30,000-node
+[simulation][sim-shape] with
+a yield floor of 4, 32 nodes per bucket instead of 16 and 14 buckets instead of 10 changed
+discovery time, total queries and the load on the busiest registrar by about 2 % or less. Eight
+has not been compared with larger values with these parameter values.
+
+`SearchYieldWindow` is 4 and `SearchMinSamples` is 2. A single response, which may come from a
+hostile registrar, cannot move the search, and four samples keep it reacting within a few
+queries. A search sends one query at a time, so that each sample can steer the next query.
+
+`SearchMaxJump` is 4. With `SearchYieldFloor` at 8, a non-zero yield moves the search by at
+most `ceil(log2(8)) = 3` buckets, so the limit applies only to an empty yield. `AuxENRLimit` is
+8: in the 30,000-node table-shape [simulation][sim-shape] with a yield floor of 4, 16 auxiliary ENRs per
+response made no measurable difference. A discoverer keeps at most `AuxENRLimit` auxiliary
+ENRs from a lookup reply.
+
+`SearchPassGap` is 2 s, the shortest spacing of passes. `SearchMixWait` bounds how long a
+result can wait when too few registrars have answered. The capacity of the result filter is
+local; a search that fills it forgets its oldest entries and may receive those advertisers
+again. The number of unread results at which a discoverer stops querying is also local.
+
+### Search IP Limits
+
+A search bucket allows 2 registrars per /24, and `SearchSubnetLimit`
+10 distinct node IDs per /24 in one search, each counted for `E` from its first query. Both values
+are those of the ordinary node table, which allows 2 per /24 in a bucket and 10 in the table.
+
+A per-bucket limit alone has no memory: the search table is rebuilt every pass, so an attacker
+with a few /24 networks can present new node IDs on each pass. In a 30,000-node
+[simulation][sim-iplimits] with
+honest addresses from a discv5 crawl and an attacker on two /24 networks answering with useless
+advertisements, the per-bucket limit alone left 92.1 % of queries going to sybils. With the limit
+of 10 per search, 0.63 % went to sybils, and all 918 searchers reached 90 % of the service's
+providers, with a mean t90 of 132 s. Limits of 1 and 2 per search also stop this attack, with
+0.07 % and 0.13 %, but slow honest searches with no attack to a mean t90 of 273 s and 175 s,
+against 124 s with 10. The result comes from one run. The attacker's allowance grows by 10 with each further /24.
+
+The registration table allows only one registrar per /24 in a bucket because a place in it
+holds an advertisement for a whole lifetime, while a place in a search bucket costs one query.
+
+### Protocol Limits
+
+`ENRsPerPacket` is 3 because it is the most that always fits. A packet holds at most 1,280 bytes
+and an ENR up to 300. Four ENRs take 1,200 bytes, which leaves 80 for a header and
+authentication tag of at least 87 bytes.
+
+`RegRespLimit` is 8 and `QueryRespLimit` is 24. `total` includes the REGCONFIRMATION, so
+`RegRespLimit` leaves seven NODES packets. In a TOPICQUERY the NODES and TOPICNODES packets share
+`QueryRespLimit`, which is `F_return + AuxENRLimit`: the most packets an honest reply needs when
+each packet carries one ENR.
+The caps keep a registrar from holding a request open by announcing a large
+`total` or by continuing to send packets. `MaxTopicDistances` is 256 because a request has one entry per log-distance.
+`MaxTopicNodes` is 16, the FINDNODE result limit and `F_return`.
+
+`RespTimeout` is 700 ms, the timeout of other discv5 requests. A timeout counts against the
+node, so a shorter value would penalise slow but working registrars.
+
+### Ticket Bounds
+
+`UsedTicketLimit` is 16,384. A ticket can be replayed only within `UsedTicketTTL`, 15 s after it
+is credited, so the limit covers about 1,090 credited tickets per second, against about 1.1
+admissions per second for a full cache of 1,000 at `E = 15 min`. The MACs and expiry times take about 0.7 MB. Only
+a flood of credited tickets reaches the limit, and the oldest entries, those of the flood, are
+dropped first.
+
+## TopDisc Security Considerations
+
+### Ticket Transfer
+
+The [ticket mechanism] binds a ticket to the topic and the advertiser's node ID, so tickets
+cannot be moved between identities or topics. A ticket is not bound to the advertised ENR: a
+node that changes its record during an attempt, under the same node ID, keeps the waiting time
+it has credited. The required waiting time is recomputed at admission from the presented
+record, so a record with a worse address must still wait as long as that address requires; only
+the elapsed waiting carries over. Single use limits each ticket to one admission while the
+registrar remembers it (see [tickets]).
+
+### Admission Near Full Occupancy
+
+Without `G`, an advertisement for a service with no cached advertisements, from an address with
+a score of `0`, would wait for nothing at any occupancy, so advertisements for many distinct
+services from diverse addresses could fill a registrar's cache up to `C`. With `G`, such
+advertisements are quoted more than `RegAttemptBudget` above about 85 % occupancy, so an
+attacker fills at most about 85 % of the cache this way, and only with addresses diverse enough
+to keep their IP score at `0`: many advertisements from one prefix raise its score.
+
+### IPv6 Prefixes
+
+Neither address rule aggregates IPv6 addresses at an operator's allocation, such as a `/48` or
+a `/64`. The registration and search tables apply the IPv4 `/24` prefix length to IPv6 addresses,
+which groups addresses far more coarsely than any single allocation. The IP similarity tree
+considers only prefix lengths `k` with `2^k <= N`, which is at most `9` bits with `C = 1,000`.
+Two IPv6 addresses are therefore compared only on their first `9` bits.
+
+### Unverified Auxiliary ENRs
+
+A registrar returns auxiliary ENRs from its ordinary node table without checking that the
+nodes are alive, unlike [FINDNODE] responses. The requester inserts them into its service
+table before contacting them. A dead or malicious registrar candidate costs the requester a
+timeout and then enters its failed set. The one-candidate-per-registrar-per-bucket rules bound
+how many entries a single registrar can place in one bucket.
+
+### Eclipse Risk and `F_return`
+
+A large `F_return` raises the eclipse risk when one registrar can fill a caller's first results.
+In a 30,000-node [simulation][sim-eclipse] with 10 % sybil nodes and no result mixing, an
+`F_return` of 16 eclipsed 10.4 % of searchers, against 0.3 % with an `F_return` of 6.
+
+`F_return` is 16, the same limit discv5 applies to a FINDNODE result, so a TOPICNODES answer is
+no larger than an ordinary NODES answer. With [mixing](#why-filter-and-mix-lookup-results) the
+value is safe. In a 30,000-node [simulation][sim-cap] of one large service, an `F_return` of 6
+raised t90 from 348 s to 1,006 s and lowered recall from 100 % to 97.9 %.
 
 # References
 
@@ -752,11 +1101,11 @@ handle TopDisc messages.
 
 - Seoung Kyun Kim, Zane Ma, Siddharth Murali, Joshua Mason, Andrew Miller, Michael Bailey.
   *Measuring Ethereum Network Peers*. 2018.\
-  <https://faculty.cc.gatech.edu/~mbailey/publications/imc18_ethereum.pdf>
+  <https://doi.org/10.1145/3278532.3278542>
 
 - Yuval Marcus, Ethan Heilman, Sharon Goldberg.
   *Low-Resource Eclipse Attacks on Ethereum’s Peer-to-Peer Network.* 2018.\
-  <https://eprint.iacr.org/2018/236.pdf>
+  <https://eprint.iacr.org/2018/236>
 
 - Michał Król, Onur Ascigil, Sergi Rene, Alberto Sonnino, Matthieu Pigaglio, Ramin Sadre, Felix Lange, and Etienne Rivière.
   *DISC-NG: Robust Service Discovery in the Ethereum Global Network.* 2024 IEEE 9th European Symposium on Security and Privacy (EuroS&P), pp. 193–215. IEEE, 2024.\
@@ -765,3 +1114,53 @@ handle TopDisc messages.
 [wire protocol]: ./discv5-wire.md
 [node records]: ../enr.md
 [TopDisc]: ./discv5-theory.md#topic-based-service-discovery
+
+[TopDisc lookup procedure]: ./discv5-theory.md#lookup-procedure
+
+[advertisement placement]: ./discv5-theory.md#advertisement-placement
+
+[service tables]: ./discv5-theory.md#service-tables
+
+[ad cache]: ./discv5-theory.md#ad-cache
+
+[tickets]: ./discv5-theory.md#tickets
+
+[lookup response]: ./discv5-theory.md#lookup-responses
+
+[auxiliary ENR selection]: ./discv5-theory.md#auxiliary-enr-selection
+
+[auxiliary ENRs]: ./discv5-theory.md#auxiliary-enr-selection
+
+[admission control]: ./discv5-theory.md#admission-control
+
+[service-table update rules]: ./discv5-theory.md#updating-the-search-table-during-lookup
+
+[service table]: ./discv5-theory.md#service-tables
+
+[node roles]: ./discv5-theory.md#node-roles
+
+[waiting-time function]: ./discv5-theory.md#waiting-time-function
+
+[ticket mechanism]: ./discv5-theory.md#tickets
+
+[IP similarity tree]: ./discv5-theory.md#ip-similarity-tree
+
+[waiting-time lower bound]: ./discv5-theory.md#waiting-time-lower-bound
+
+[FINDNODE]: ./discv5-wire.md#findnode-request-0x03
+
+[DISC-NG]: https://doi.org/10.1109/EuroSP60621.2024.00019
+[sim-floor]: https://github.com/datahop/topdisc-sim/blob/main/docs/adaptive-search-parameters.md#32-yield-floor
+[sim-shape]: https://github.com/datahop/topdisc-sim/blob/main/docs/adaptive-search-parameters.md#33-table-shape
+[sim-aux]: https://github.com/datahop/topdisc-sim/blob/main/docs/adaptive-search-parameters.md#34-aux-radius
+[sim-backoff]: https://github.com/datahop/topdisc-sim/blob/main/docs/adaptive-search-parameters.md#35-pass-back-off
+[sim-mixer]: https://github.com/datahop/topdisc-sim/blob/main/docs/adaptive-search-parameters.md#37-result-mixer
+[sim-eclipse]: https://github.com/datahop/topdisc-sim/blob/main/docs/security.md#one-topic-eclipse-rate-against-the-sybil-population-pre-mixer
+[sim-cap]: https://github.com/datahop/topdisc-sim/blob/main/docs/security.md#what-the-reply-cap-costs-pre-mixer
+[tb-churn]: https://github.com/datahop/topdisc-testbed/blob/main/docs/churn-analysis.md#8-what-topdisc-takes-from-it
+[tb-dead]: https://github.com/datahop/topdisc-testbed/blob/main/docs/final-report/README.md#dead-nodes-in-search-results
+[sim-capacity]: https://github.com/datahop/topdisc-sim/blob/main/docs/capacity.md#results
+[sim-regtable]: https://github.com/datahop/topdisc-sim/blob/main/docs/registration-table.md#k_register
+[sim-depth]: https://github.com/datahop/topdisc-sim/blob/main/docs/registration-table.md#depth
+[sim-iplimits]: https://github.com/datahop/topdisc-sim/blob/main/docs/security.md#ip-limits-per-search
+[tb-ghosts]: https://github.com/datahop/topdisc-testbed/blob/main/docs/aws-25k-ghosts-2026-10-25.md
