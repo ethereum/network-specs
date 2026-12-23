@@ -552,6 +552,14 @@ becomes:
 Registrars use admission control to decide whether and when an incoming registration request for an
 advertisement may be admitted to the ad cache.
 
+Unlike the base-layer DHT (which allows storing ENRs whose IP differs from the packet source to
+support NAT discovery), the topic index upholds the property that nodes may only register
+themselves. Before applying admission control or admitting an advertisement into the ad cache, the
+registrar MUST verify that the advertised `ENR` belongs to the authenticated sender and that its
+declared IP address and UDP port (`ip`/`udp` for IPv4 or `ip6`/`udp6` for IPv6) match the source IP
+address and UDP port of the registration packet. Requests that fail this check MUST be rejected,
+preventing nodes from submitting ENRs with arbitrary IPs to bypass IP-based admission restrictions.
+
 Admission is based on a **waiting-time mechanism**. If an advertisement is not admitted immediately,
 the registrar returns a ticket and a waiting time. This mechanism promotes diversity in the ad cache
 and avoids requiring registrars to keep unbounded per-request state for pending registrations.
