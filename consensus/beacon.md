@@ -961,12 +961,12 @@ the sidecar.
 [`validate_data_column_sidecar_gossip`](https://github.com/ethereum/consensus-specs/blob/master/specs/gloas/p2p-interface.md#modified-data_column_sidecar_subnet_id)
 
 The `ForkDigest` context epoch is determined by
-`compute_epoch_at_slot(data_column_sidecar.slot)`.
+`compute_epoch_at_slot(slot)` using the slot of the corresponding sidecar type.
 
-| `epoch`                      | Chunk SSZ type            |
-| ---------------------------- | ------------------------- |
-| `FULU_FORK_EPOCH`            | `fulu.DataColumnSidecar`  |
-| `GLOAS_FORK_EPOCH` and later | `gloas.DataColumnSidecar` |
+| `epoch`                      | Message SSZ type          | `slot`                                                 |
+| ---------------------------- | ------------------------- | ------------------------------------------------------ |
+| `FULU_FORK_EPOCH`            | `fulu.DataColumnSidecar`  | `data_column_sidecar.signed_block_header.message.slot` |
+| `GLOAS_FORK_EPOCH` and later | `gloas.DataColumnSidecar` | `data_column_sidecar.slot`                             |
 
 Nodes subscribe to the subnets of the columns in their custody groups; see
 [Data column subnet subscription](#data-column-subnet-subscription).
@@ -1737,9 +1737,7 @@ current head block as selected by fork choice.
 
 Before consuming the next response chunk, the response reader SHOULD verify the
 data column sidecar is well-formatted through
-[`verify_data_column_sidecar`](https://github.com/ethereum/consensus-specs/blob/master/specs/gloas/p2p-interface.md#modified-verify_data_column_sidecar),
-has valid inclusion proof through
-[`verify_data_column_sidecar_inclusion_proof`](https://github.com/ethereum/consensus-specs/blob/master/specs/fulu/p2p-interface.md#new-verify_data_column_sidecar_inclusion_proof),
+[`verify_data_column_sidecar`](https://github.com/ethereum/consensus-specs/blob/master/specs/gloas/p2p-interface.md#modified-verify_data_column_sidecar)
 and is correct w.r.t. the expected KZG commitments through
 [`verify_data_column_sidecar_kzg_proofs`](https://github.com/ethereum/consensus-specs/blob/master/specs/gloas/p2p-interface.md#modified-verify_data_column_sidecar_kzg_proofs).
 
@@ -1806,12 +1804,13 @@ responding if their fork choice changes the view of the chain in the context of
 the request.
 
 For each successful `response_chunk`, the `ForkDigest` context epoch is
-determined by `compute_epoch_at_slot(data_column_sidecar.slot)`.
+determined by `compute_epoch_at_slot(slot)` using the slot of the corresponding
+sidecar type.
 
-| `epoch`                      | Chunk SSZ type            |
-| ---------------------------- | ------------------------- |
-| `FULU_FORK_EPOCH`            | `fulu.DataColumnSidecar`  |
-| `GLOAS_FORK_EPOCH` and later | `gloas.DataColumnSidecar` |
+| `epoch`                      | Chunk SSZ type            | `slot`                                                 |
+| ---------------------------- | ------------------------- | ------------------------------------------------------ |
+| `FULU_FORK_EPOCH`            | `fulu.DataColumnSidecar`  | `data_column_sidecar.signed_block_header.message.slot` |
+| `GLOAS_FORK_EPOCH` and later | `gloas.DataColumnSidecar` | `data_column_sidecar.slot`                             |
 
 #### DataColumnSidecarsByRoot v1
 
@@ -1841,9 +1840,7 @@ in the case that the responding peer is missing blocks or sidecars.
 
 Before consuming the next response chunk, the response reader SHOULD verify the
 data column sidecar is well-formatted through
-[`verify_data_column_sidecar`](https://github.com/ethereum/consensus-specs/blob/master/specs/gloas/p2p-interface.md#modified-verify_data_column_sidecar),
-has valid inclusion proof through
-[`verify_data_column_sidecar_inclusion_proof`](https://github.com/ethereum/consensus-specs/blob/master/specs/fulu/p2p-interface.md#new-verify_data_column_sidecar_inclusion_proof),
+[`verify_data_column_sidecar`](https://github.com/ethereum/consensus-specs/blob/master/specs/gloas/p2p-interface.md#modified-verify_data_column_sidecar)
 and is correct w.r.t. the expected KZG commitments through
 [`verify_data_column_sidecar_kzg_proofs`](https://github.com/ethereum/consensus-specs/blob/master/specs/gloas/p2p-interface.md#modified-verify_data_column_sidecar_kzg_proofs).
 
@@ -1868,12 +1865,13 @@ that fail gossip validation rules. Clients SHOULD NOT respond with sidecars
 related to blocks that fail the beacon-chain state transition
 
 For each successful `response_chunk`, the `ForkDigest` context epoch is
-determined by `compute_epoch_at_slot(data_column_sidecar.slot)`.
+determined by `compute_epoch_at_slot(slot)` using the slot of the corresponding
+sidecar type.
 
-| `epoch`                      | Chunk SSZ type            |
-| ---------------------------- | ------------------------- |
-| `FULU_FORK_EPOCH`            | `fulu.DataColumnSidecar`  |
-| `GLOAS_FORK_EPOCH` and later | `gloas.DataColumnSidecar` |
+| `epoch`                      | Chunk SSZ type            | `slot`                                                 |
+| ---------------------------- | ------------------------- | ------------------------------------------------------ |
+| `FULU_FORK_EPOCH`            | `fulu.DataColumnSidecar`  | `data_column_sidecar.signed_block_header.message.slot` |
+| `GLOAS_FORK_EPOCH` and later | `gloas.DataColumnSidecar` | `data_column_sidecar.slot`                             |
 
 #### ExecutionPayloadEnvelopesByRange v1
 
