@@ -124,5 +124,75 @@ The RLP structure of the record is:
       765f,
     ]
 
+The records below are signed with the same private key and sequence number `1`. The first
+one is valid. Each of the others breaks one rule of this specification and should be
+rejected.
+
+A record of exactly 300 bytes, the maximum size, is valid:
+
+    # keys: id, secp256k1, x
+    # x = 177 zero bytes
+
+    enr:-QEpuEBDEx3R0NdDqc2UPIGFK5m5tBzwdHkM-MBRwbdEksrY9gIqNQ2mYpVUMhrpvj28TpB78jz16KrVxCF9_CjfkhEIAYJpZIJ2NIlzZWNwMjU2azGhA8pjTK4NSay0Adikxrb-jFW3DRFb9AB2nMFADzJYzTE4eLixAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+
+A record of 301 bytes exceeds the maximum size:
+
+    # keys: id, secp256k1, x
+    # x = 178 zero bytes
+
+    enr:-QEquEDGMas1vr9Byx_ArC0r22zY_HK5pEtij-Cz9LNm4ovHAkNxMmlEsQiHtqfv3M9vbrsytMqKYsjs05G8Sqd5LqecAYJpZIJ2NIlzZWNwMjU2azGhA8pjTK4NSay0Adikxrb-jFW3DRFb9AB2nMFADzJYzTE4eLiyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+
+A 65-byte signature is invalid, because the "v4" signature is 64 bytes and omits the
+recovery ID `v`:
+
+    # content: the example record
+    # signature: the signature of the example record followed by v = 01
+
+    enr:-IW4QXCYrYZbAKWCBRlAy5zzaDZXJBGkcnh4MHcBFZntXNFrdvJjX04jRzjzCBOonrkTfj499SZuOh8R33Ls8RRcy5wBAYJpZIJ2NIJpcIR_AAABiXNlY3AyNTZrMaEDymNMrg1JrLQB2KTGtv6MVbcNEVv0AHacwUAPMljNMTiDdWRwgnZf
+
+A signature that does not match the content is invalid:
+
+    # the example record with udp changed to 765e, signature unchanged
+
+    enr:-IS4QHCYrYZbAKWCBRlAy5zzaDZXJBGkcnh4MHcBFZntXNFrdvJjX04jRzjzCBOonrkTfj499SZuOh8R33Ls8RRcy5wBgmlkgnY0gmlwhH8AAAGJc2VjcDI1NmsxoQPKY0yuDUmstAHYpMa2_oxVtw0RW_QAdpzBQA8yWM0xOIN1ZHCCdl4
+
+Keys that are not sorted are invalid:
+
+    # keys: id, secp256k1, ip, udp
+    # values: as in the example record
+
+    enr:-IS4QH-3ns_RtYwMO9kSuOXoIeS3IhR05shYOzw8xE1FiW_4WQ_RByOqBslESQQy7g7Zz2nhNDld2hCYlsl_nV27hjoBgmlkgnY0iXNlY3AyNTZrMaEDymNMrg1JrLQB2KTGtv6MVbcNEVv0AHacwUAPMljNMTiCaXCEfwAAAYN1ZHCCdl8
+
+A key that is present twice is invalid:
+
+    # keys: id, ip, secp256k1, udp, udp
+    # values: as in the example record, then udp = 7660
+
+    enr:-Iu4QDaZyMfVIZBNUiZx32UEt2Efy7wMWuO3VoFs4VWvgaOBBb3H__otu0Ipf9y7VfjwDTglkj6YsJFStRy7temp7wgBgmlkgnY0gmlwhH8AAAGJc2VjcDI1NmsxoQPKY0yuDUmstAHYpMa2_oxVtw0RW_QAdpzBQA8yWM0xOIN1ZHCCdl-DdWRwgnZg
+
+A `secp256k1` value that is not a 33-byte compressed public key is invalid, even when
+the signature matches the key:
+
+    # keys: id, secp256k1
+    # secp256k1 = 04ca634cae0d49acb401d8a4c6b6fe8c55b70d115bf400769cc1400f3258cd31387574077f301b421bc84df7266c44e9e6d569fc56be00812904767bf5ccd1fc7f
+
+    enr:-Ja4QL5EH8djg6bj88D0Adr6bPbLo1RgDWAJThjRPHnzalUYE6nm8XctAvb4SIlKEmbgjZp43bfTDo24GUHBJv4DhtABgmlkgnY0iXNlY3AyNTZrMbhBBMpjTK4NSay0Adikxrb-jFW3DRFb9AB2nMFADzJYzTE4dXQHfzAbQhvITfcmbETp5tVp_Fa-AIEpBHZ79czR_H8
+
+A value with a non-canonical RLP encoding is invalid. A single byte below `0x80` is its
+own RLP encoding, so the byte `05` encodes as `05`, not as `8105`:
+
+    # keys: id, secp256k1, z
+    # z = 05, encoded as 8105
+    # signature: over the content as encoded in the record
+
+    enr:-Hi4QHVKFH659DbguoOLPfY-jKUuY1ZrRC9oyybpM0_owLCFS8blqD-dwTgkSEGzzq3PZmQumYzE0vmJCOMGra725fEBgmlkgnY0iXNlY3AyNTZrMaEDymNMrg1JrLQB2KTGtv6MVbcNEVv0AHacwUAPMljNMTh6gQU
+
+A text form with bytes after the RLP list is invalid, because the text form encodes the
+RLP representation of the record and nothing else:
+
+    # the example record followed by one zero byte
+
+    enr:-IS4QHCYrYZbAKWCBRlAy5zzaDZXJBGkcnh4MHcBFZntXNFrdvJjX04jRzjzCBOonrkTfj499SZuOh8R33Ls8RRcy5wBgmlkgnY0gmlwhH8AAAGJc2VjcDI1NmsxoQPKY0yuDUmstAHYpMa2_oxVtw0RW_QAdpzBQA8yWM0xOIN1ZHCCdl8A
+
 [EIP-778]: https://eips.ethereum.org/EIPS/eip-778
 [URL-safe base64 alphabet]: https://tools.ietf.org/html/rfc4648#section-5
