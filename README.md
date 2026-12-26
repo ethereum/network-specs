@@ -28,6 +28,7 @@ the application-level protocols for consensus and execution.
 ### Broadcast
 
 - [Waggle](./broadcast/waggle.md) -- messaging layer for building pubsub protocols.
+- [Gossipsub-Plus](./broadcast/gossipsub-plus.md) -- request and gossip scheduling for gossipsub routers.
 
 ### Execution Layer
 
