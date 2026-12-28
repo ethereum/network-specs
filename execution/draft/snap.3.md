@@ -30,13 +30,14 @@ the account and storage data without downloading intermediate Merkle trie nodes.
 state trie is reassembled locally.
 
 In `snap/3`, a node does not answer range requests for arbitrary keys. The hash space is
-split into windows, and a shared wall clock decides which windows are active. Nodes answer
-account and storage range requests only for keys in the active windows, so the whole state
-comes around once per cycle (see [State Windows]). A syncing node needs every key anyway,
-so it downloads each window while it is active. A node that wants one particular key, such
-as a light client using `snap` as a state oracle, has to wait until that key's window
-comes around. Because every request lands in the same small part of the state, a crafted
-request also cannot make a node read arbitrary state from disk.
+split into windows, and the timestamp of the latest block decides which windows are
+active. Nodes answer account and storage range requests only for keys in the active
+windows, so the whole state comes around once per cycle (see [State Windows]). A syncing
+node needs every key anyway, so it downloads each window while it is active. A node that
+wants one particular key, such as a light client using `snap` as a state oracle, has to
+wait until that key's window comes around. Because every request lands in the same small
+part of the state, a crafted request also cannot make a node read arbitrary state from
+disk.
 
 ## Relation to `eth`
 
@@ -103,8 +104,8 @@ Essentially, synchronization performs these steps in a loop:
 A syncing node starts at whichever window is current when it starts. It works through the
 active windows that are not done yet, starting with the one that becomes inactive first.
 Several windows are pending only at the start and after a pause, such as BAL application.
-A node that keeps up with the clock works on one window at a time, fetching each window as
-soon as it becomes active.
+A node that keeps up with the schedule works on one window at a time, fetching each window
+as soon as it becomes active.
 
 A window is one contiguous range of hashes. Fetching it with one request after another,
 each starting where the previous one ended, keeps only one peer busy. So the node splits
@@ -127,7 +128,7 @@ Storage is fetched according to the size of the contract:
 Bytecodes and BALs are not windowed and can be fetched at any time.
 
 A window that becomes inactive before its tasks finish stays pending until it is active
-again in the next cycle. A node that keeps up with the clock finishes in one cycle.
+again in the next cycle. A node that keeps up with the schedule finishes in one cycle.
 
 If a large contract was not in any `LargeContracts` reply, the node learns about it only
 when a capped `GetStorageRanges` response shows it is large, using the same estimate as
@@ -172,7 +173,7 @@ slot hashes are split the same way.
 | Name                  | Value | Description                                          |
 |-----------------------|-------|------------------------------------------------------|
 | `WINDOW_COUNT`        | 1024  | Windows the hash space is split into, a power of two |
-| `WINDOW_DURATION`     | 12    | Seconds each window stays current                    |
+| `WINDOW_DURATION`     | 12    | Seconds of block time each window stays current      |
 | `WINDOW_SLACK`        | 4     | Windows served on each side of the current one       |
 | `LARGE_STORAGE_BYTES` | TBD   | Storage size above which a contract is large         |
 | `MIN_ESTIMATE_BYTES`  | 65536 | Fewest slot bytes a response needs for an estimate   |
@@ -182,22 +183,31 @@ takes 12288 seconds (about 3.4 hours), and each window is active for 108 seconds
 
 ### Window schedule
 
-Nodes do not exchange any messages to agree on a window. Every node computes it from its
-own clock, with the formula below and the parameters above. Since the formula is the same
-for every node and Unix time is the same everywhere, all nodes arrive at the same window
-at the same moment, apart from differences between their clocks. A serving node uses the
-window to decide which requests to answer, and a syncing node uses it to decide which
-ranges to request.
+Nodes do not exchange any messages to agree on a window. Every node computes it from the
+timestamp of its latest block, with the formula below and the parameters above. Nodes
+follow the same chain, so all nodes with the same latest block compute the same window. A
+serving node uses the window to decide which requests to answer, and a syncing node uses
+it to decide which ranges to request.
 
-At Unix time `t` in seconds, the current window is:
+The latest block is the newest block header the node knows of. For a synced node it is the
+head of its chain. A syncing node has not imported recent blocks yet, so it uses the
+newest head its consensus client has sent it, the same head its pivot is chosen from.
+
+With `t` the timestamp of the latest block in seconds, the current window is:
 
 ```
 current_window(t) = floor(t / WINDOW_DURATION) mod WINDOW_COUNT
 ```
 
-The current window moves to the next one every `WINDOW_DURATION` seconds and wraps from
-`WINDOW_COUNT - 1` back to `0`, so the windows sweep the hash space in key order once per
-cycle.
+The current window moves to the next one every `WINDOW_DURATION` seconds of block time and
+wraps from `WINDOW_COUNT - 1` back to `0`, so the windows sweep the hash space in key
+order once per cycle.
+
+The window only moves when a new block arrives, by the number of multiples of
+`WINDOW_DURATION` that the timestamp passed since the previous block. With slots shorter
+than `WINDOW_DURATION`, some blocks leave the window in place, and after missed slots a
+block can move it by more than one. On average it still moves once per `WINDOW_DURATION`
+seconds, so the cycle length does not depend on the slot duration.
 
 The active windows are the current window and `WINDOW_SLACK` windows on each side of it,
 wrapping around:
@@ -207,24 +217,26 @@ active_windows(t) = { (current_window(t) + j) mod WINDOW_COUNT
                       : -WINDOW_SLACK <= j <= WINDOW_SLACK }
 ```
 
-A hash is active if its window is active. Each window becomes current once per cycle of
-`WINDOW_COUNT * WINDOW_DURATION` seconds and stays active for
+A hash is active if its window is active. Each window comes around once per cycle of
+`WINDOW_COUNT * WINDOW_DURATION` seconds and stays active for about
 `(2 * WINDOW_SLACK + 1) * WINDOW_DURATION` seconds of it. For an active hash `h`, the end
 of the active range from `h` is the last hash before the first inactive hash after `h`, or
 the top of the hash space if there is none.
 
-Nodes **must** compute the active windows from their own clock and **should** keep it
-synchronized, for example with NTP. Clock differences of less than
-`WINDOW_SLACK * WINDOW_DURATION` seconds are absorbed by the slack: the window a requester
-thinks is current is still active on the server. A requester that gets `RequestRefused`
-(reason `0`) can compare the window in the reply with its own to detect a clock difference
-with that peer.
+Nodes **must** compute the active windows from their own latest block, not from the block
+of the requested state root. Two nodes compute different windows only when their latest
+blocks differ, for example when one of them has not received the newest block yet.
+Differences of less than `WINDOW_SLACK * WINDOW_DURATION` seconds of block time are
+absorbed by the slack: the window a requester thinks is current is still active on the
+server. A requester that gets `RequestRefused` (reason `0`) can compare the window in the
+reply with its own to tell whether that peer is behind or ahead of it.
 
-For example, with the values above, at `t = 1797000000` the current window is
-`floor(1797000000 / 12) mod 1024 = 240`. Window 240 holds the hashes from `0x3c00...00` to
-`0x3c3f...ff`. The active windows are 236 to 244, so every node answers requests for
-hashes from `0x3b00...00` to `0x3d3f...ff`. Twelve seconds later the current window is 241
-and the active windows are 237 to 245.
+For example, with the values above, if the latest block has the timestamp
+`t = 1797000000`, the current window is `floor(1797000000 / 12) mod 1024 = 240`. Window
+240 holds the hashes from `0x3c00...00` to `0x3c3f...ff`. The active windows are 236 to
+244, so every node answers requests for hashes from `0x3b00...00` to `0x3d3f...ff`. With
+12 second slots the next block has the timestamp 1797000012, so the current window becomes
+241 and the active windows 237 to 245.
 
 ### Serving rules
 
@@ -277,17 +289,19 @@ Rationale:
   windowed requests a synced node sends no requests and receives nothing, and flow control
   stays with the requester through the byte limit.
 - Every node has to serve the same windows at the same time. If each node chose its own
-  offset, a requester could ask a few nodes until it found one serving its key. A wall
-  clock gives every node the same windows without coordination. Unix time is used instead
-  of the beacon slot so the schedule needs no per-network constants and does not change if
+  offset, a requester could ask a few nodes until it found one serving its key. The
+  timestamp of the latest block gives every node the same windows without coordination.
+  Block validation does not use the local clock, and deriving the windows from it would
+  make an accurate clock a new requirement. The timestamp is used instead of the slot
+  number so the schedule needs no per-network constants and keeps the same cycle length if
   the slot duration changes.
 - The window does not depend on the requested state root. A requester can name any of the
   128 recent roots a node keeps, so a window derived from the root would let it pick the
   root whose window holds its key.
-- `WINDOW_SLACK` covers the pause while BALs are applied after a pivot move, and clock
-  differences between nodes. A syncing node that pauses for less than
-  `WINDOW_SLACK * WINDOW_DURATION` loses nothing, and a node running ahead of the clock
-  can fetch up to `WINDOW_SLACK` windows early. The cost is that the active range is
+- `WINDOW_SLACK` covers the pause while BALs are applied after a pivot move, and nodes
+  whose latest blocks differ. A syncing node that pauses for less than
+  `WINDOW_SLACK * WINDOW_DURATION` loses nothing, and a node ahead of the schedule can
+  fetch up to `WINDOW_SLACK` windows early. The cost is that the active range is
   `(2 * WINDOW_SLACK + 1) / WINDOW_COUNT` of the state (about 0.9% with the values above).
   For a given cycle length and slack in seconds, this is about twice the slack over the
   cycle length, so smaller windows do not shrink it much.
@@ -331,9 +345,13 @@ Caveats:
 - The protection only holds once nodes stop serving range requests on `snap/1` and
   `snap/2`. A node that also serves those versions still answers range requests for any
   key there.
-- A node whose clock is off by more than `WINDOW_SLACK * WINDOW_DURATION` gets refusals
-  near the edges of the active range, or serves windows that other nodes no longer serve.
-  `RequestRefused` carries the node's current window so a requester can detect the offset.
+- A node whose latest block lags the chain by more than `WINDOW_SLACK * WINDOW_DURATION`
+  seconds gets refusals near the edges of the active range, or serves windows that other
+  nodes no longer serve. `RequestRefused` carries the node's current window so a requester
+  can detect the offset.
+- The window does not move while no blocks are produced. A gap between blocks longer than
+  `(2 * WINDOW_SLACK + 1) * WINDOW_DURATION` seconds can move the window past windows that
+  were never active, and those wait for the next cycle.
 
 ## Data format
 
@@ -747,8 +765,8 @@ Rationale:
 - In `snap/2` an empty reply means the node does not have the requested state, and
   requesters stop asking that node for state. A request outside the active windows needs a
   different answer, one that means "ask again later".
-- The node's current window lets the requester detect a clock difference and adjust which
-  windows it requests from that node.
+- The node's current window lets the requester detect that the node's latest block differs
+  from its own and adjust which windows it requests from that node.
 
 ## Open Questions
 
@@ -771,7 +789,7 @@ Rationale:
 ### snap/3 (draft)
 
 - Range requests are only served for keys in the active windows, which move around the
-  hash space on a shared clock. See [State Windows].
+  hash space with the timestamp of the latest block. See [State Windows].
 - `GetAccountRange` and `GetStorageRanges` serve large contracts outside their account
   window. See [Large contracts].
 - Added `GetLargeContracts` (0x0a) and `LargeContracts` (0x0b).
