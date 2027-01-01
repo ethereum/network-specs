@@ -32,7 +32,10 @@ whenever their information changes. This is especially important for changes to 
 Implementations should determine the external endpoint (the Internet-facing IP address and port on which
 the node can be reached) and include it in their record. If communication flows through a NAT device, the
 UPnP/NAT-PMP protocols or the mirrored UDP envelope IP and port found in the [PONG] message can be used
-to determine the external IP address and port. If the endpoint cannot be determined (e.g. when the NAT
+to determine the external IP address and port. Since any node can send a PONG with an arbitrary endpoint,
+implementations should only count a PONG whose `request-id` matches a pending [PING] request, count at
+most one report per sender IP address, and change the record only when the same endpoint is reported by
+several distinct peers. If the endpoint cannot be determined (e.g. when the NAT
 doesn't support 'full-cone' translation), implementations should omit IP address and UDP port from the record.
 
 ## Sessions
