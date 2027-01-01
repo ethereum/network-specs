@@ -222,9 +222,9 @@ consisting of 'k-buckets'. For each `0 ≤ i < 256`, every node keeps a k-bucket
 most-recently seen at the tail.
 
 Whenever a new node N₁ is encountered, it can be inserted into the corresponding bucket. If the bucket contains
-less than `k` entries N₁ can simply be added as the first entry. If the bucket already contains `k` entries, the
+less than `k` entries N₁ can simply be added as the last entry. If the bucket already contains `k` entries, the
 liveness of the least recently seen node in the bucket, N₂, needs to be revalidated. If no reply is received from
-N₂ it is considered dead, removed and N₁ added to the front of the bucket.
+N₂ it is considered dead, removed and N₁ added to the tail of the bucket.
 
 Neighbors of very low distance are unlikely to occur in practice. Implementations may omit k-buckets for low
 distances.
