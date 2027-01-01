@@ -95,11 +95,15 @@ and new canonical chains. Recovery:
 1. Fetch BALs for `W+1..P` on the orphaned fork via `GetBlockAccessLists`. Requests are
    keyed by block hash, so orphaned BALs are addressable identically to canonical ones,
    provided peers have retained them (see [Data Retention Requirements]).
-2. From the orphaned-fork and new-fork BALs, compute the set of accounts and storage slots
-   mutated on the orphaned fork but **not** on the new canonical fork. Entries mutated on
-   both forks will be overwritten in step 4 and need no special handling.
-3. Re-fetch the diverged entries via `GetAccountRange` and `GetStorageRanges` against a
-   fresh pivot `P'` on the new canonical chain.
+2. From the orphaned-fork and new-fork BALs, compute the set of account fields (balance,
+   nonce, code) and storage slots mutated on the orphaned fork but **not** on the new
+   canonical fork. Compare accounts field by field: if the orphaned fork changed the
+   nonce of an account and the new canonical fork changed only its balance, the nonce is
+   diverged. Entries mutated on both forks will be overwritten in step 4 and need no
+   special handling.
+3. Re-fetch the diverged storage slots, and every account with a diverged field, via
+   `GetAccountRange` and `GetStorageRanges` against a fresh pivot `P'` on the new
+   canonical chain.
 4. Apply BALs for `W+1..P'` on the new canonical fork.
 
 If the orphaned BALs are not retained by any peer, the syncing node **must** discard
